@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/11/28 23:30:47 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/11/29 23:46:29 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const SHEET = {
@@ -13,12 +13,20 @@ const SHEET = {
   COMMENT: 'コメント',
   READ: '既読',
   MILESTONE: 'マイルストーン',
+  TASK: 'タスク',
+  TASKLOG: 'タスク履歴',
+  TASKNOTIF: 'タスク知らせ',
+  TASKTIME: 'タスク実績',
+  HIDDEN: '非表示',
+  AVAIL: '都合',
 };
 
 const HEADERS = {
   [SHEET.CONFIG]: ['項目', '値', '説明'],
-  [SHEET.MEMBERS]: ['部員ID', '区分', '学年', '組', '氏名', 'メール', '学校', '在籍', 'メモ'],
-  [SHEET.THEMES]: ['テーマID', 'テーマ名', '状態', '表示順', '色', '開始日', '終了日', 'メモ'],
+
+  [SHEET.MEMBERS]: ['部員ID', '区分', '学年', '組', '氏名', 'メール', '学校', '在籍', 'メモ', '土日'],
+
+  [SHEET.THEMES]: ['テーマID', 'テーマ名', '状態', '表示順', '色', '開始日', '終了日', 'メモ', 'リーダー（正）', 'リーダー（副）'],
   [SHEET.BELONG]: ['氏名', 'テーマ名', 'メモ'],
   [SHEET.DAYS]: ['日付', '曜', '休日', '活動予定', '時間', '活動場所', '行事1', '行事2', '備考',
                  '自動判定', '手動設定', '活動', '出所', '同期日時'],
@@ -29,6 +37,15 @@ const HEADERS = {
   [SHEET.COMMENT]: ['コメントID', '日付', '部員ID', '欄', '本文', '書いた人', '名前', '作成日時', '更新日時', '削除'],
   [SHEET.READ]: ['メール', 'スレッド', '既読日時'],
   [SHEET.MILESTONE]: ['ID', 'テーマID', '種類', '内容', '期限', '状態', '登録者', '登録日時', '更新日時', 'メモ'],
+  [SHEET.TASK]: ['タスクID', 'テーマID', 'マイルストーンID', '内容', '完了の条件', '優先度', '担当', '確認中', 'やってみたい',
+                 '見込み時間', '期限', '状態', '困っている', '作成者', '作成日時', '更新日時', '完了日時', '完了にした人', 'メモ', '残り時間'],
+  [SHEET.TASKLOG]: ['日時', 'メール', '名前', 'タスクID', '何をしたか', '前', '後'],
+
+  [SHEET.HIDDEN]: ['メール', '種類', 'ID', '隠した日時'],
+
+  [SHEET.AVAIL]: ['日付', '部員ID', '使える時間', 'メモ', '更新者', '更新日時'],
+  [SHEET.TASKTIME]: ['日付', '部員ID', 'タスクID', '時間', 'メモ', '更新日時'],
+  [SHEET.TASKNOTIF]: ['知らせID', '日時', '宛先', '種類', 'タスクID', '本文', '差出人', '既読日時'],
 };
 
 const DEFAULT_CONFIG = [
@@ -39,6 +56,9 @@ const DEFAULT_CONFIG = [
   ['管理者メール', '', '教員として全員分を編集できるアカウント（カンマ区切り）。部員シートで区分=教員の人は書かなくてよい'],
   ['行事1の名前', '', '活動予定表の行事の列1の見出し（新しく作るとき・作り直すときに使う。空なら「学校行事」）'],
   ['行事2の名前', '', '活動予定表の行事の列2の見出し（空なら「（予備）」）'],
+  ['平日の時間', 1, 'タスクの「使える時間」：平日の活動日1日あたりの時間'],
+  ['休日の時間', 3, 'タスクの「使える時間」：土日・祝日の活動日1日あたりの時間（部員の「土日」が「なし」の人は0）'],
+  ['担当を変えられる人', '全員', 'タスクの担当を変えられる人：「全員」（ほかの人を入れると本人に確認が届く）か「リーダーと先生」'],
 ];
 
 const SEED_THEMES = [];
@@ -48,6 +68,7 @@ const THEME_STATES = ['進行中', '休止', '完了', '要確認'];
 function onOpen() {
   const ss = SpreadsheetApp.getActive();
   ensureConfigDefaults_(ss);
+  ensureHeaderColumns_(ss);
   const ui = SpreadsheetApp.getUi();
   const menu = ui.createMenu(APP_DEFAULT_NAME);
   if (!ss.getSheetByName(SHEET.CONFIG)) {
@@ -79,6 +100,7 @@ function setupDatabase() {
   if (blank && blank.getLastRow() === 0 && ss.getSheets().length > 1) ss.deleteSheet(blank);
 
   ensureConfigDefaults_(ss);
+  ensureHeaderColumns_(ss);
   importMembers_(ss);
   seedThemes_(ss);
   setValidations_(ss);
@@ -96,6 +118,23 @@ function ensureSheet_(ss, name, headers) {
     sh.setFrozenRows(1);
   }
   return sh;
+}
+
+function ensureHeaderColumns_(ss) {
+  [SHEET.MEMBERS, SHEET.THEMES, SHEET.TASK].forEach(name => {
+    const sh = ss.getSheetByName(name);
+    if (!sh || sh.getLastColumn() === 0) return;
+    const have = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
+    HEADERS[name].filter(h => !have.includes(h)).forEach(h => {
+      const col = sh.getLastColumn() + 1;
+      sh.getRange(1, col).setValue(h).setFontWeight("bold").setBackground("#e8eef7");
+      if (name === SHEET.MEMBERS && h === "土日") {
+        sh.getRange(2, col, Math.max(sh.getMaxRows() - 1, 1), 1).setDataValidation(
+          SpreadsheetApp.newDataValidation().requireValueInList(["あり", "なし"], true).setAllowInvalid(true).build());
+        sh.getRange(1, col).setNote("「なし」にした部員（地域クラブに入っていない人など）は、土日・祝日の日ごとの画面に出ません。空は「あり」。");
+      }
+    });
+  });
 }
 
 function ensureConfigDefaults_(ss) {
@@ -161,6 +200,9 @@ function setValidations_(ss) {
   const belong = ss.getSheetByName(SHEET.BELONG);
   const days = ss.getSheetByName(SHEET.DAYS);
 
+  const wcol = members.getRange(1, 1, 1, members.getLastColumn()).getValues()[0].indexOf('土日') + 1;
+  if (wcol > 0) members.getRange(2, wcol, Math.max(members.getMaxRows() - 1, 1), 1).setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['あり', 'なし'], true).setAllowInvalid(true).build());
   themes.getRange('C2:C').setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(THEME_STATES, true).build());
   belong.getRange('A2:A').setDataValidation(
@@ -1049,6 +1091,11 @@ function markSlot_() {
   };
 }
 
+function weekendOn_(v) {
+  if (v === false) return false;
+  return !/^(なし|無|×|✕|✖|x|no|false|0|平日のみ|いいえ)$/i.test(String(v == null ? "" : v).trim());
+}
+
 function isEnrolled_(v) {
   if (v === true) return true;
   return /^(✓|✔|☑|〇|○|◯|true|1|在籍|はい)$/i.test(String(v == null ? '' : v).trim());
@@ -1077,7 +1124,8 @@ function getBootstrap() {
 
   const memberThemes = readBelongMap_(students, themes);
 
-  const logDates = new Set(readLog_().map(r => r.date));
+  const logRows = readLog_();
+  const logDates = new Set(logRows.map(r => r.date));
   const days = readTable_(SHEET.DAYS)
     .filter(d => d['日付'] instanceof Date && (d['活動'] === true || logDates.has(dkey_(d['日付']))))
     .map(d => {
@@ -1112,9 +1160,16 @@ function getBootstrap() {
       db: me.isTeacher ? SpreadsheetApp.getActive().getUrl() : '', // ハコ日誌DB：先生だけ（生徒には送らない）
     },
     members: students.map(m => ({ id: String(m['部員ID']), name: normalizeName(m['氏名']),
-                                  grade: String(m['学年']) })),
+                                  grade: String(m['学年']), weekend: weekendOn_(m['土日']) })),
     names,
     milestones: getMilestones(),
+    hiddenMs: myHiddenMs_(me.email), // 自分の画面だけから隠した締切・目標
+    tasks: getTasks(),
+    taskNotifs: taskNotifs_(me.email),
+    avail: availView_(me),          // 都合（使える時間の例外）
+    availHours: availHours_(cfg),   // 活動日1日あたりの使える時間（平日・休日）
+    absent: futureAbsent_(logRows), // これからの日の欠席
+    taskAssignAll: String(cfg['担当を変えられる人'] || '全員').trim() !== 'リーダーと先生', // タスクの担当をだれでも変えられるか
     appSettings: getAppSettings_(),
     appUrl: ScriptApp.getService().getUrl() || '', // 「この日のリンク」用（CHATなどに貼る）
     themes,
@@ -1180,6 +1235,8 @@ function getDay(dateKey) {
     dayPlan: plan ? plan.text : '',
     comments: cm.comments,
     notifs: cm.notifs,
+    tasks: getTasks(),              // 30秒ごとの読み込みで、タスクと知らせも新しくする
+    taskNotifs: taskNotifs_(me_().email),
   };
 }
 
@@ -1680,6 +1737,39 @@ function getTimeline(p) {
   return out;
 }
 
+function myHiddenMs_(email) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.HIDDEN);
+  if (!sh || sh.getLastRow() < 2 || !email) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues()
+    .filter(r => String(r[0]).toLowerCase() === email && String(r[1]) === '締切')
+    .map(r => String(r[2]));
+}
+
+function hideMilestone(id, on) {
+  const me = me_();
+  if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
+  id = String(id);
+  if (on && !readMilestones_().some(m => m.id === id)) throw new Error('締切・目標が見つかりません。');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.HIDDEN, HEADERS[SHEET.HIDDEN]);
+    const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues() : [];
+    const i = rows.findIndex(r => String(r[0]).toLowerCase() === me.email && String(r[1]) === '締切' && String(r[2]) === id);
+    if (on && i < 0) {
+      const row = sh.getLastRow() + 1;
+      sh.getRange(row, 1, 1, 3).setNumberFormat('@');
+      sh.getRange(row, 1, 1, 4).setValues([[me.email, '締切', id, new Date()]]);
+      sh.getRange(row, 4).setNumberFormat('yyyy/mm/dd hh:mm');
+    } else if (!on && i >= 0) {
+      sh.deleteRow(i + 2);
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return myHiddenMs_(me.email);
+}
+
 const THEME_COLS = 8; // テーマID・テーマ名・状態・表示順・色・開始日・終了日・メモ
 
 function listThemes_() {
@@ -1692,6 +1782,7 @@ function listThemes_() {
       state: String(t['状態']),
       color: String(t['色'] || ''),
       order: Number(t['表示順']) || '',
+      leaders: [t['リーダー（正）'], t['リーダー（副）']].map(v => String(v || '').trim()).filter(Boolean), // [正, 副]
     }));
 }
 
@@ -1706,8 +1797,17 @@ function saveTheme(p) {
   if (order !== '' && !Number.isFinite(order)) throw new Error('表示順は数字で入れてください。');
   const color = /^#[0-9a-f]{6}$/i.test(p.color || '') ? p.color : '';
 
+  const students = new Set(readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['区分'] !== '教員').map(m => String(m['部員ID'])));
+  const lead = (Array.isArray(p.leaders) ? p.leaders : []).slice(0, 2).map(v => String(v || '')).map(v => students.has(v) ? v : '');
+  if (lead[0] && lead[0] === lead[1]) lead[1] = '';
+  if (!lead[0] && lead[1]) { lead[0] = lead[1]; lead[1] = ''; }
+
   const ss = SpreadsheetApp.getActive();
   const sh = ss.getSheetByName(SHEET.THEMES);
+  ensureHeaderColumns_(ss); // リーダーの列がまだなければ足す
+  const head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(h => String(h).trim());
+  const leadCol = head.indexOf('リーダー（正）') + 1;
+  const writeLeaders = row => { if (leadCol > 0 && Array.isArray(p.leaders)) sh.getRange(row, leadCol, 1, 2).setNumberFormat('@').setValues([[lead[0] || '', lead[1] || '']]); };
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
@@ -1721,6 +1821,7 @@ function saveTheme(p) {
       if (i < 0) throw new Error('テーマが見つかりません。');
       const oldName = String(rows[i][1]).trim();
       sh.getRange(i + 2, 2, 1, 4).setValues([[name, state, order, color]]);
+      writeLeaders(i + 2);
       if (oldName && oldName !== name) renameThemeInBelong_(ss, oldName, name);
     } else {
       const maxNo = Math.max(0, ...rows.map(r => {
@@ -1729,7 +1830,9 @@ function saveTheme(p) {
       }));
       const id = 'T' + String(maxNo + 1).padStart(2, '0');
       const ord = order === '' ? rows.length + 1 : order;
-      sh.getRange(sh.getLastRow() + 1, 1, 1, THEME_COLS).setValues([[id, name, state, ord, color, '', '', '']]);
+      const row = sh.getLastRow() + 1;
+      sh.getRange(row, 1, 1, THEME_COLS).setValues([[id, name, state, ord, color, '', '', '']]);
+      writeLeaders(row);
     }
   } finally {
     lock.releaseLock();
@@ -1745,6 +1848,555 @@ function renameThemeInBelong_(ss, oldName, newName) {
   let changed = false;
   vals.forEach(r => { if (String(r[0]).trim() === oldName) { r[0] = newName; changed = true; } });
   if (changed) range.setValues(vals);
+}
+
+const TASK_STATES = ['未着手', '進行中', '完了', '中止'];
+const TASK_PRIORITIES = ['必ず', 'できれば', '余裕があれば'];
+const TASK_COLS = 20;
+const TASK_NOTIF_LIMIT = 30;
+
+function readTasks_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASK);
+  if (!sh || sh.getLastRow() < 2) return [];
+  const ids = v => String(v || '').split(/[,、\s]+/).map(s => s.trim()).filter(Boolean);
+  return sh.getRange(2, 1, sh.getLastRow() - 1, TASK_COLS).getValues()
+    .map((r, i) => ({
+      row: i + 2,
+      id: String(r[0]),
+      themeId: String(r[1] || MS_ALL),
+      msId: String(r[2] || ''),
+      title: String(r[3]),
+      cond: String(r[4] || ''),
+      priority: TASK_PRIORITIES.includes(String(r[5])) ? String(r[5]) : 'できれば',
+      assignees: ids(r[6]),
+      pending: ids(r[7]),
+      wants: ids(r[8]),
+      est: r[9] === '' || r[9] == null || !Number.isFinite(Number(r[9])) ? '' : Number(r[9]),
+      due: r[10] instanceof Date ? dkey_(r[10]) : '',
+      state: String(r[11] || '未着手'),
+      stuck: String(r[12] || ''),
+      createdBy: String(r[13] || '').toLowerCase(),
+      created: r[14] instanceof Date ? r[14].getTime() : 0,
+      updated: r[15] instanceof Date ? r[15].getTime() : 0,
+      doneAt: r[16] instanceof Date ? r[16].getTime() : 0,
+      doneBy: String(r[17] || ''),
+      memo: String(r[18] || ''),
+
+      remain: r[19] === '' || r[19] == null || !Number.isFinite(Number(r[19])) ? '' : Number(r[19]),
+    }))
+    .filter(t => t.id && t.state !== '削除');
+}
+
+function writeTask_(sh, t) {
+  const row = [t.id, t.themeId, t.msId, t.title, t.cond, t.priority, t.assignees.join(','), t.pending.join(','),
+    t.wants.join(','), t.est, t.due ? parseKey_(t.due) : '', t.state, t.stuck, t.createdBy,
+    t.created ? new Date(t.created) : '', t.updated ? new Date(t.updated) : '', t.doneAt ? new Date(t.doneAt) : '',
+    t.doneBy, t.memo, t.remain === undefined ? '' : t.remain];
+  [2, 3, 4, 5, 7, 8, 9, 13, 19].forEach(c => sh.getRange(t.row, c).setNumberFormat('@')); // 文字として入れる
+  sh.getRange(t.row, 1, 1, TASK_COLS).setValues([row]);
+  sh.getRange(t.row, 11).setNumberFormat('yyyy/mm/dd');
+  sh.getRange(t.row, 15, 1, 3).setNumberFormat('yyyy/mm/dd hh:mm');
+}
+
+function taskContext_() {
+  const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名']);
+  const cfg = getConfig();
+  const me = currentUser_(members, cfg);
+  const email = {}, name = {};
+  members.forEach(m => {
+    const id = String(m['部員ID']);
+    email[id] = String(m['メール'] || '').trim().toLowerCase();
+    name[id] = normalizeName(m['氏名']);
+  });
+  const nameByEmail = {};
+  members.forEach(m => { const e = String(m['メール'] || '').trim().toLowerCase(); if (e) nameByEmail[e] = normalizeName(m['氏名']); });
+  const admins = String(cfg['管理者メール'] || '').toLowerCase().split(/[,\s]+/).filter(Boolean);
+  const teachers = Array.from(new Set(admins.concat(members.filter(m => m['区分'] === '教員')
+    .map(m => String(m['メール'] || '').trim().toLowerCase()).filter(Boolean))));
+  const leaders = {};
+  listThemes_().forEach(t => { leaders[t.id] = t.leaders; });
+  const studentIds = new Set(members.filter(m => m['区分'] !== '教員' && isEnrolled_(m['在籍'])).map(m => String(m['部員ID'])));
+  const assignAll = String(cfg['担当を変えられる人'] || '全員').trim() !== 'リーダーと先生';
+  return { me, email, name, nameByEmail, teachers, leaders, studentIds, assignAll };
+}
+
+function isLeader_(ctx, themeId) {
+  return !!ctx.me.memberId && (ctx.leaders[themeId] || []).includes(ctx.me.memberId);
+}
+function canManageTask_(ctx, t) {
+  return ctx.me.isTeacher || isLeader_(ctx, t.themeId) || (!!ctx.me.email && t.createdBy === ctx.me.email);
+}
+function canWorkTask_(ctx, t) {
+  return canManageTask_(ctx, t) || (!!ctx.me.memberId && t.assignees.includes(ctx.me.memberId));
+}
+function canAssignTask_(ctx, themeId) {
+  if (ctx.me.isTeacher) return true;
+  if (!ctx.me.memberId) return false;
+  return ctx.assignAll || isLeader_(ctx, themeId);
+}
+
+function readTaskHistory_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASKLOG);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 7).getValues().map(r => ({
+    at: r[0] instanceof Date ? r[0].getTime() : 0,
+    email: String(r[1]).toLowerCase(), name: String(r[2]), taskId: String(r[3]),
+    action: String(r[4]), before: String(r[5]), after: String(r[6]),
+  })).filter(h => h.taskId);
+}
+
+function taskView_(ctx, t, assignedByMe) {
+  const nm = e => ctx.nameByEmail[e] || e;
+  return {
+    id: t.id, themeId: t.themeId, msId: t.msId, title: t.title, cond: t.cond, priority: t.priority,
+    assignees: t.assignees, pending: t.pending, wants: t.wants, est: t.est, due: t.due, state: t.state, stuck: t.stuck,
+    createdByName: nm(t.createdBy), createdByMe: !!ctx.me.email && t.createdBy === ctx.me.email,
+    assignedByMe: !!assignedByMe,
+    created: t.created ? Utilities.formatDate(new Date(t.created), TZ, 'M/d') : '',
+    doneAt: t.doneAt ? Utilities.formatDate(new Date(t.doneAt), TZ, 'yyyy-MM-dd') : '',
+    doneBy: t.doneBy,
+    createdKey: t.created ? Utilities.formatDate(new Date(t.created), TZ, 'yyyy-MM-dd') : '', // バーンアップ用
+    doneMs: t.doneAt, // 完了の列を新しい順に並べる用
+    spent: (ctx.spent && ctx.spent[t.id]) || 0,           // 実施時間の合計
+    mySpent: (ctx.mySpent && ctx.mySpent[t.id]) || {},    // 自分が記録した時間（日付 → 時間）
+    remain: t.remain !== '' ? t.remain : (t.est !== '' ? Math.max(0, t.est - ((ctx.spent && ctx.spent[t.id]) || 0)) : ''),
+    remainSet: t.remain !== '',
+    canManage: canManageTask_(ctx, t), canWork: canWorkTask_(ctx, t), canAssign: canAssignTask_(ctx, t.themeId),
+  };
+}
+
+function getTasks(ctx) {
+  ctx = ctx && ctx.me ? ctx : taskContext_();
+  const mine = new Set();
+  if (ctx.me.email) {
+    readTaskHistory_().forEach(h => {
+      if (h.email === ctx.me.email && h.action === '担当に入れた' && h.after && h.after !== ctx.me.memberId) mine.add(h.taskId);
+    });
+  }
+  ctx.spent = {};
+  ctx.mySpent = {};
+  readTaskTimes_().forEach(r => {
+    ctx.spent[r.taskId] = (ctx.spent[r.taskId] || 0) + r.hours;
+    if (r.memberId === ctx.me.memberId) {
+      const m = ctx.mySpent[r.taskId] = ctx.mySpent[r.taskId] || {};
+      m[r.date] = (m[r.date] || 0) + r.hours;
+    }
+  });
+  return readTasks_().map(t => taskView_(ctx, t, mine.has(t.id)));
+}
+
+function taskNotifs_(email) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASKNOTIF);
+  if (!sh || sh.getLastRow() < 2 || !email) return [];
+  const old = Date.now() - 7 * 86400000;
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues()
+    .filter(r => String(r[2]).toLowerCase() === email && r[1] instanceof Date)
+    .map(r => ({ id: String(r[0]), at: r[1].getTime(), kind: String(r[3]), taskId: String(r[4]), text: String(r[5]),
+      from: String(r[6]), read: r[7] instanceof Date }))
+    .filter(n => !n.read || n.at > old)
+    .sort((a, b) => b.at - a.at)
+    .slice(0, TASK_NOTIF_LIMIT)
+    .map(n => Object.assign(n, { at: Utilities.formatDate(new Date(n.at), TZ, 'M/d HH:mm') }));
+}
+
+function logTask_(ctx, taskId, action, before, after) {
+  const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TASKLOG, HEADERS[SHEET.TASKLOG]);
+  const row = sh.getLastRow() + 1;
+  sh.getRange(row, 2, 1, 6).setNumberFormat('@');
+  sh.getRange(row, 1, 1, 7).setValues([[new Date(), ctx.me.email, ctx.me.name || ctx.me.email, taskId, action,
+    String(before == null ? '' : before), String(after == null ? '' : after)]]);
+  sh.getRange(row, 1).setNumberFormat('yyyy/mm/dd hh:mm');
+}
+
+function notifyTask_(ctx, emails, kind, t, text) {
+  const to = Array.from(new Set(emails.filter(e => e && e !== ctx.me.email)));
+  if (!to.length) return;
+  const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TASKNOTIF, HEADERS[SHEET.TASKNOTIF]);
+  const now = new Date();
+  const row = sh.getLastRow() + 1;
+  sh.getRange(row, 2, to.length, 1).setNumberFormat('yyyy/mm/dd hh:mm');
+  sh.getRange(row, 3, to.length, 5).setNumberFormat('@');
+  sh.getRange(row, 1, to.length, 8).setValues(to.map(e => [Utilities.getUuid(), now, e, kind, t.id, text,
+    ctx.me.name || ctx.me.email, '']));
+}
+
+function leaderEmails_(ctx, themeId) {
+  return (ctx.leaders[themeId] || []).map(id => ctx.email[id]).filter(Boolean);
+}
+
+function shortTitle_(s) {
+  return s.length > 30 ? s.slice(0, 30) + '…' : s;
+}
+
+function findTask_(id) {
+  const t = readTasks_().find(x => x.id === String(id));
+  if (!t) throw new Error('タスクが見つかりません（削除された可能性があります）。');
+  return t;
+}
+
+function taskLock_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+function applyAssignees_(ctx, t, next) {
+  const before = t.assignees.slice();
+  const added = next.filter(id => !before.includes(id));
+  const removed = before.filter(id => !next.includes(id));
+  added.forEach(id => {
+
+    const self = id === ctx.me.memberId;
+    if (!self && !t.wants.includes(id)) {
+      if (!t.pending.includes(id)) t.pending.push(id);
+      notifyTask_(ctx, [ctx.email[id]], '依頼', t,
+        `${ctx.me.name || '先生'}さんが、あなたを「${shortTitle_(t.title)}」の担当に入れました。引き受けられるか答えてください`);
+    }
+    t.wants = t.wants.filter(x => x !== id);
+    logTask_(ctx, t.id, '担当に入れた', '', id);
+  });
+  removed.forEach(id => {
+    t.pending = t.pending.filter(x => x !== id);
+    if (id !== ctx.me.memberId) {
+      notifyTask_(ctx, [ctx.email[id]], '外れた', t, `「${shortTitle_(t.title)}」の担当から外れました（${ctx.me.name || '先生'}さんが変更）`);
+    }
+    logTask_(ctx, t.id, '担当から外した', id, '');
+  });
+  t.assignees = next;
+}
+
+function saveTask(p) {
+  const ctx = taskContext_();
+  if (!ctx.me.email || (!ctx.me.memberId && !ctx.me.isTeacher)) throw new Error('タスクは部員と先生だけが足せます。');
+  const themeId = String(p.themeId || MS_ALL);
+  if (themeId !== MS_ALL && !listThemes_().some(t => t.id === themeId)) throw new Error('班が見つかりません。');
+  const title = cleanText_(p.title).replace(/\s*\n\s*/g, ' ').slice(0, 80);
+  if (!title) throw new Error('内容を入れてください。');
+  const cond = cleanText_(p.cond).replace(/\s*\n\s*/g, ' ').slice(0, 120);
+  const priority = TASK_PRIORITIES.includes(p.priority) ? p.priority : 'できれば';
+  let est = p.est === '' || p.est == null ? '' : Math.round(Number(p.est) * 2) / 2;
+  if (est !== '' && (!Number.isFinite(est) || est < 0 || est > 100)) throw new Error('見込み時間は 0〜100 の数で入れてください。');
+  if (est === 0) est = '';
+  const due = p.due ? (parseKey_(p.due), String(p.due)) : '';
+  const msId = String(p.msId || '');
+  if (msId && !readMilestones_().some(m => m.id === msId)) throw new Error('つながる締切・目標が見つかりません。');
+  const rawAssignees = Array.from(new Set((p.assignees || []).map(String)));
+
+  return taskLock_(() => {
+    const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TASK, HEADERS[SHEET.TASK]);
+    const now = Date.now();
+    if (p.id) {
+      const t = findTask_(p.id);
+      if (!canWorkTask_(ctx, t) && !canAssignTask_(ctx, t.themeId)) throw new Error('このタスクは変更できません。');
+      const changes = [];
+      const set = (key, label, v, fmt) => {
+        if (String(t[key]) === String(v)) return;
+        changes.push([label, fmt ? fmt(t[key]) : t[key], fmt ? fmt(v) : v]);
+        t[key] = v;
+      };
+      if (canWorkTask_(ctx, t)) {
+        if (themeId !== t.themeId && !canManageTask_(ctx, t)) throw new Error('班を変えられるのは、作った人・リーダー・先生だけです。');
+        set('themeId', '班を変更', themeId);
+        set('title', '内容を変更', title);
+        set('cond', '完了の条件を変更', cond);
+        set('priority', '優先度を変更', priority);
+        set('est', '見込み時間を変更', est);
+        set('due', '期限を変更', due);
+        set('msId', 'つながる締切を変更', msId);
+      }
+      const assignees = rawAssignees.filter(id => ctx.studentIds.has(id) || t.assignees.includes(id)); // 在籍でなくなった人もそのまま残せる
+      const same = assignees.length === t.assignees.length && assignees.every(id => t.assignees.includes(id));
+      if (!same) {
+        if (!canAssignTask_(ctx, t.themeId)) throw new Error('担当を変えられるのは、その班のリーダーと先生だけです。');
+        applyAssignees_(ctx, t, assignees);
+      }
+      changes.forEach(c => logTask_(ctx, t.id, c[0], c[1], c[2]));
+      t.updated = now;
+      writeTask_(sh, t);
+    } else {
+      const assignees = rawAssignees.filter(id => ctx.studentIds.has(id));
+      if (assignees.some(id => id !== ctx.me.memberId) && !canAssignTask_(ctx, themeId)) {
+        throw new Error('ほかの人を担当に入れられるのは、その班のリーダーと先生だけです。');
+      }
+      const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues() : [];
+      const maxNo = Math.max(0, ...rows.map(r => { const m = String(r[0]).match(/^K(\d+)$/); return m ? Number(m[1]) : 0; }));
+      const t = { row: sh.getLastRow() + 1, id: 'K' + String(maxNo + 1).padStart(4, '0'), themeId, msId, title, cond, priority,
+        assignees: [], pending: [], wants: [], est, due, state: '未着手', stuck: '', createdBy: ctx.me.email,
+        created: now, updated: now, doneAt: 0, doneBy: '', memo: '', remain: '' };
+      logTask_(ctx, t.id, '作成', '', title);
+      applyAssignees_(ctx, t, assignees);
+      writeTask_(sh, t);
+    }
+    return { tasks: getTasks(ctx) };
+  });
+}
+
+function setTaskState(id, state) {
+  const ctx = taskContext_();
+  if (!TASK_STATES.includes(state)) throw new Error('状態が正しくありません。');
+  return taskLock_(() => {
+    const t = findTask_(id);
+    if (!canWorkTask_(ctx, t)) throw new Error('このタスクの状態は、担当・作った人・リーダー・先生が変えられます。');
+    if (state === '中止' && !canManageTask_(ctx, t)) throw new Error('中止にできるのは、作った人・リーダー・先生だけです。');
+    if (t.state === state) return { tasks: getTasks(ctx) };
+    logTask_(ctx, t.id, '状態を変更', t.state, state);
+    t.state = state;
+
+    if (state === '完了' || state === '中止') t.pending = [];
+    if (state === '完了') {
+      t.doneAt = Date.now();
+      t.doneBy = ctx.me.name || ctx.me.email;
+      t.stuck = '';
+
+      const assigners = readTaskHistory_().filter(h => h.taskId === t.id && h.action === '担当に入れた').map(h => h.email);
+      notifyTask_(ctx, leaderEmails_(ctx, t.themeId).concat([t.createdBy], assigners), '完了', t,
+        `「${shortTitle_(t.title)}」が完了しました（${t.doneBy}さん）`);
+    } else {
+      t.doneAt = 0;
+      t.doneBy = '';
+    }
+    t.updated = Date.now();
+    writeTask_(SpreadsheetApp.getActive().getSheetByName(SHEET.TASK), t);
+    return { tasks: getTasks(ctx) };
+  });
+}
+
+function respondTask(id, accept) {
+  const ctx = taskContext_();
+  return taskLock_(() => {
+    const t = findTask_(id);
+    const me = ctx.me.memberId;
+    if (!me || !t.pending.includes(me)) return { tasks: getTasks(ctx) };
+    t.pending = t.pending.filter(x => x !== me);
+    if (accept) {
+      logTask_(ctx, t.id, '引き受けた', '', me);
+    } else {
+      t.assignees = t.assignees.filter(x => x !== me);
+      logTask_(ctx, t.id, 'むずかしい', me, '');
+      const by = readTaskHistory_().filter(h => h.taskId === t.id && h.action === '担当に入れた' && h.after === me).pop();
+      notifyTask_(ctx, [by ? by.email : t.createdBy].concat(leaderEmails_(ctx, t.themeId)), 'むずかしい', t,
+        `${ctx.me.name}さんは「${shortTitle_(t.title)}」の担当がむずかしいそうです。担当から外れました`);
+    }
+    t.updated = Date.now();
+    writeTask_(SpreadsheetApp.getActive().getSheetByName(SHEET.TASK), t);
+    return { tasks: getTasks(ctx) };
+  });
+}
+
+function wantTask(id, on) {
+  const ctx = taskContext_();
+  const me = ctx.me.memberId;
+  if (!me) throw new Error('「やってみたい」は部員だけが押せます。');
+  return taskLock_(() => {
+    const t = findTask_(id);
+    if (t.assignees.includes(me)) return { tasks: getTasks(ctx) };
+    const has = t.wants.includes(me);
+    if (on && !has) {
+      t.wants.push(me);
+      logTask_(ctx, t.id, 'やってみたい', '', me);
+      notifyTask_(ctx, leaderEmails_(ctx, t.themeId).concat([t.createdBy]), 'やってみたい', t,
+        `${ctx.me.name}さんが「${shortTitle_(t.title)}」をやってみたいそうです`);
+    } else if (!on && has) {
+      t.wants = t.wants.filter(x => x !== me);
+      logTask_(ctx, t.id, 'やってみたいを取り消し', me, '');
+    } else {
+      return { tasks: getTasks(ctx) };
+    }
+    t.updated = Date.now();
+    writeTask_(SpreadsheetApp.getActive().getSheetByName(SHEET.TASK), t);
+    return { tasks: getTasks(ctx) };
+  });
+}
+
+function setTaskStuck(id, reason) {
+  const ctx = taskContext_();
+  const text = cleanText_(reason).replace(/\s*\n\s*/g, ' ').slice(0, 60);
+  return taskLock_(() => {
+    const t = findTask_(id);
+    if (!canWorkTask_(ctx, t)) throw new Error('このタスクは、担当・作った人・リーダー・先生が変えられます。');
+    if (t.stuck === text) return { tasks: getTasks(ctx) };
+    logTask_(ctx, t.id, text ? '困っている' : '困っているを取り消し', t.stuck, text);
+    t.stuck = text;
+    if (text) {
+      notifyTask_(ctx, leaderEmails_(ctx, t.themeId).concat(ctx.teachers), '困っている', t,
+        `🆘「${shortTitle_(t.title)}」：${text}（${ctx.me.name || ctx.me.email}さん）`);
+    }
+    t.updated = Date.now();
+    writeTask_(SpreadsheetApp.getActive().getSheetByName(SHEET.TASK), t);
+    return { tasks: getTasks(ctx) };
+  });
+}
+
+function deleteTask(id) {
+  const ctx = taskContext_();
+  return taskLock_(() => {
+    const t = findTask_(id);
+    if (!canManageTask_(ctx, t)) throw new Error('削除できるのは、作った人・リーダー・先生だけです。');
+    logTask_(ctx, t.id, '削除', t.title, '');
+    SpreadsheetApp.getActive().getSheetByName(SHEET.TASK).getRange(t.row, 12).setValue('削除');
+    return { tasks: getTasks(ctx) };
+  });
+}
+
+function getTaskHistory(id) {
+  const ctx = taskContext_();
+  const nm = v => String(v).split(',').filter(Boolean).map(x => ctx.name[x] || x).join('・');
+  return readTaskHistory_().filter(h => h.taskId === String(id)).map(h => ({
+    at: Utilities.formatDate(new Date(h.at), TZ, 'M/d HH:mm'), name: h.name, action: h.action,
+    before: /担当|むずかしい|引き受け|やってみたい/.test(h.action) ? nm(h.before) : h.before,
+    after: /担当|むずかしい|引き受け|やってみたい/.test(h.action) ? nm(h.after) : h.after,
+  }));
+}
+
+function markTaskNotifsRead(ids) {
+  const me = me_();
+  if (!me.email || !Array.isArray(ids) || !ids.length) return true;
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASKNOTIF);
+  if (!sh || sh.getLastRow() < 2) return true;
+  const want = new Set(ids.map(String));
+  const now = new Date();
+  taskLock_(() => {
+    sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues().forEach((r, i) => {
+      if (want.has(String(r[0])) && String(r[2]).toLowerCase() === me.email && !(r[7] instanceof Date)) {
+        sh.getRange(i + 2, 8).setValue(now).setNumberFormat('yyyy/mm/dd hh:mm');
+      }
+    });
+  });
+  return true;
+}
+
+function readTaskTimes_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASKTIME);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues().map((r, i) => ({
+    row: i + 2, date: r[0] instanceof Date ? dkey_(r[0]) : '', memberId: String(r[1]), taskId: String(r[2]),
+    hours: Number(r[3]) || 0,
+  })).filter(r => r.date && r.taskId && r.hours);
+}
+
+function addTaskTime(id, date, hours) {
+  const ctx = taskContext_();
+  const me = ctx.me.memberId;
+  if (!me) throw new Error('時間は担当の部員が入れます。');
+  parseKey_(date);
+  const h = Math.round(Number(hours) * 2) / 2;
+  if (!h || Math.abs(h) > 8) throw new Error('時間が正しくありません。');
+  return taskLock_(() => {
+    const t = findTask_(id);
+    if (!t.assignees.includes(me)) throw new Error('自分が担当しているタスクだけ、時間を入れられます。');
+    const ss = SpreadsheetApp.getActive();
+    const sh = ensureSheet_(ss, SHEET.TASKTIME, HEADERS[SHEET.TASKTIME]);
+    const all = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues() : [];
+    const i = all.findIndex(r => r[0] instanceof Date && dkey_(r[0]) === date && String(r[1]) === me && String(r[2]) === t.id);
+    const cur = i >= 0 ? Number(all[i][3]) || 0 : 0;
+    const next = Math.max(0, cur + h);
+    const used = next - cur;
+    if (!used) return { tasks: getTasks(ctx) };
+    if (i >= 0) {
+      sh.getRange(i + 2, 4, 1, 3).setValues([[next, '', new Date()]]);
+    } else {
+      const row = sh.getLastRow() + 1;
+      sh.getRange(row, 2, 1, 2).setNumberFormat('@');
+      sh.getRange(row, 1, 1, 6).setValues([[parseKey_(date), me, t.id, next, '', new Date()]]);
+      sh.getRange(row, 1).setNumberFormat('yyyy/mm/dd');
+    }
+    logTask_(ctx, t.id, '時間を記録', '', `${date} ${used > 0 ? '＋' : ''}${used}時間`);
+    if (t.remain !== '') t.remain = Math.max(0, t.remain - used);
+    if (used > 0 && t.state === '未着手') { logTask_(ctx, t.id, '状態を変更', '未着手', '進行中'); t.state = '進行中'; }
+    t.updated = Date.now();
+    writeTask_(ss.getSheetByName(SHEET.TASK), t);
+    return { tasks: getTasks(ctx) };
+  });
+}
+
+function setTaskRemaining(id, hours) {
+  const ctx = taskContext_();
+  const h = Math.round(Number(hours) * 2) / 2;
+  if (!Number.isFinite(h) || h < 0 || h > 100) throw new Error('残り時間は 0〜100 の数で入れてください。');
+  return taskLock_(() => {
+    const t = findTask_(id);
+    if (!canWorkTask_(ctx, t)) throw new Error('このタスクは、担当・作った人・リーダー・先生が変えられます。');
+    if (t.remain === h) return { tasks: getTasks(ctx) };
+    logTask_(ctx, t.id, '残り時間を変更', t.remain === '' ? '' : t.remain + '時間', h + '時間');
+    t.remain = h;
+    t.updated = Date.now();
+    writeTask_(SpreadsheetApp.getActive().getSheetByName(SHEET.TASK), t);
+    return { tasks: getTasks(ctx) };
+  });
+}
+
+function availHours_(cfg) {
+  const num = (v, d) => (v === '' || v == null || !Number.isFinite(Number(v)) ? d : Math.max(0, Number(v)));
+  return { weekday: num(cfg['平日の時間'], 1), holiday: num(cfg['休日の時間'], 3) };
+}
+
+function readAvail_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.AVAIL);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues().map((r, i) => {
+    const h = String(r[2] == null ? '' : r[2]).trim();
+    return {
+      row: i + 2,
+      date: r[0] instanceof Date ? dkey_(r[0]) : '',
+      memberId: String(r[1] || '').trim(),
+      hours: /^(来られない|休み|欠席|×|✕|x)$/i.test(h) ? 0 : h === '' ? NaN : Number(h),
+      memo: String(r[3] || ''),
+      raw: r,
+    };
+  }).filter(a => a.date && a.memberId && Number.isFinite(a.hours));
+}
+
+function availView_(me) {
+  const from = dkey_(new Date(Date.now() - 7 * 86400000));
+  return readAvail_().filter(a => a.date >= from).map(a => ({
+    date: a.date, memberId: a.memberId, hours: a.hours,
+    memo: me.isTeacher || a.memberId === me.memberId ? a.memo : '',
+  }));
+}
+
+function futureAbsent_(logRows) {
+  const today = dkey_(new Date());
+  return logRows.filter(r => r.date >= today && r.attend === '欠席').map(r => r.date + '|' + r.memberId);
+}
+
+function saveAvail(memberId, rows) {
+  const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名']);
+  const me = currentUser_(members, getConfig());
+  memberId = String(memberId || '').trim();
+  if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
+  if (!me.isTeacher && me.memberId !== memberId) throw new Error('入れられるのは自分の都合だけです。');
+  if (!members.some(m => String(m['部員ID']) === memberId && m['区分'] !== '教員')) throw new Error('部員が見つかりません。');
+  if (!Array.isArray(rows) || rows.length > 100) throw new Error('入れ方が正しくありません。');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.AVAIL, HEADERS[SHEET.AVAIL]);
+    const n = Math.max(sh.getLastRow() - 1, 0);
+    let all = n ? sh.getRange(2, 1, n, 6).getValues() : [];
+    const now = new Date();
+    rows.forEach(x => {
+      const date = parseKey_(String(x.date || ''));
+      const key = dkey_(date);
+      all = all.filter(r => !(r[0] instanceof Date && dkey_(r[0]) === key && String(r[1]).trim() === memberId));
+      if (x.hours === '' || x.hours == null) return;
+      const h = Number(x.hours);
+      if (!Number.isFinite(h) || h < 0 || h > 12 || Math.round(h * 2) !== h * 2) throw new Error('時間は 0〜12 の 0.5 きざみで入れてください。');
+      let memo = String(x.memo || '').trim().slice(0, 100);
+      if (/^[=+\-@]/.test(memo)) memo = "'" + memo;
+      all.push([date, memberId, h, memo, me.email, now]);
+    });
+    all.sort((a, b) => (a[0] instanceof Date ? a[0].getTime() : 0) - (b[0] instanceof Date ? b[0].getTime() : 0));
+    if (n) sh.getRange(2, 1, n, 6).clearContent();
+    if (all.length) {
+      sh.getRange(2, 2, all.length, 1).setNumberFormat('@');
+      sh.getRange(2, 1, all.length, 6).setValues(all);
+      sh.getRange(2, 1, all.length, 1).setNumberFormat('yyyy/mm/dd');
+      sh.getRange(2, 6, all.length, 1).setNumberFormat('yyyy/mm/dd hh:mm');
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return availView_(me);
 }
 
 const APP_DEFAULT_NAME = 'ハコ日誌';
