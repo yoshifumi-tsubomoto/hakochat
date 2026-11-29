@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/11/25 23:17:59 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/11/28 23:30:47 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const SHEET = {
@@ -1035,7 +1035,18 @@ function readLog_() {
       updatedBy: String(r[8]),
       updatedAt: r[9] instanceof Date ? Utilities.formatDate(r[9], TZ, 'M/d HH:mm') : '',
     }))
-    .filter(r => r.date && r.memberId);
+    .filter(r => r.date && r.memberId)
+    .map(markSlot_());
+}
+
+function markSlot_() {
+  const seen = new Set();
+  return r => {
+    const k = r.date + '|' + r.memberId;
+    r.slot = seen.has(k) ? (r.themeId || 'row' + r.row) : '';
+    seen.add(k);
+    return r;
+  };
 }
 
 function isEnrolled_(v) {
@@ -1152,11 +1163,13 @@ function todayRowOfAnnual_(sh, tz) {
 function getDay(dateKey) {
   parseKey_(dateKey);
   const rows = readLog_();
+
   const prevNext = {};
   rows.forEach(r => {
     if (r.date >= dateKey || !r.next.trim()) return;
-    const cur = prevNext[r.memberId];
-    if (!cur || cur.date < r.date) prevNext[r.memberId] = { date: r.date, text: r.next };
+    const k = r.memberId + '|' + r.themeId;
+    const cur = prevNext[k];
+    if (!cur || cur.date < r.date) prevNext[k] = { date: r.date, text: r.next };
   });
   const plan = readDayPlans_().get(dateKey);
   const cm = commentsFor_(c => c.date === dateKey, me_());
@@ -1282,6 +1295,8 @@ function saveMemberThemes(p) {
   return ids;
 }
 
+const SLOT_FIELDS = ['plan', 'done', 'next']; // 足した行（別の班の振り返り）で書ける項目
+
 function saveField(p) {
   const cfg = getConfig();
   const members = readTable_(SHEET.MEMBERS);
@@ -1290,6 +1305,11 @@ function saveField(p) {
   if (!me.isTeacher && me.memberId !== p.memberId) throw new Error('自分の欄だけ編集できます。');
   if (!(p.field in LOG_FIELDS)) throw new Error('保存できない項目です: ' + p.field);
   if (!members.some(m => String(m['部員ID']) === p.memberId)) throw new Error('部員が見つかりません。');
+  const slot = String(p.slot || '');
+  if (slot) {
+    if (!SLOT_FIELDS.includes(p.field)) throw new Error('別の班の欄には、予定・やったこと・次回やることだけ書けます。');
+    if (!readTable_(SHEET.THEMES).some(t => String(t['テーマID']) === slot)) throw new Error('テーマが見つかりません: ' + slot);
+  }
   const date = parseKey_(p.date);
 
   let value = String(p.value == null ? '' : p.value).slice(0, 5000);
@@ -1300,29 +1320,53 @@ function saveField(p) {
   lock.waitLock(10000);
   try {
     const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.LOG);
-    const hit = readLog_().find(r => r.date === p.date && r.memberId === p.memberId);
+    const mine = readLog_().filter(r => r.date === p.date && r.memberId === p.memberId);
+    const main = mine.find(r => !r.slot);
     const now = new Date();
+    const addRow = (themeId) => {
+      const r = sh.getLastRow() + 1;
+      sh.getRange(r, 1, 1, 3).setValues([[date, p.memberId, themeId]]);
+      sh.getRange(r, 1).setNumberFormat('yyyy/mm/dd');
+      return r;
+    };
+
+    if (!slot && p.field === 'themeId' && value && mine.some(r => r.slot && r.themeId === value)) {
+      throw new Error('そのテーマは、この日の「別の班の振り返り」にすでにあります。');
+    }
     let row;
-    if (hit) {
-      row = hit.row;
+    let wrote = slot;
+    if (slot) {
+      const extra = mine.find(r => r.slot && r.themeId === slot);
+      if (extra) {
+        row = extra.row;
+      } else if (main && main.themeId === slot) {
+        row = main.row; // 最初の行がもともとその班だった
+        wrote = '';
+      } else {
+
+        const mainTheme = main ? main.themeId : ((readBelongMap_()[p.memberId] || [])[0] || '');
+        if (!main) addRow(mainTheme);
+        if (mainTheme === slot) { row = sh.getLastRow(); wrote = ''; } else row = addRow(slot);
+      }
+    } else if (main) {
+      row = main.row;
     } else {
 
       const defaultTheme = p.field === 'themeId' ? '' : ((readBelongMap_()[p.memberId] || [])[0] || '');
-      row = sh.getLastRow() + 1;
-      sh.getRange(row, 1, 1, 3).setValues([[date, p.memberId, defaultTheme]]);
-      sh.getRange(row, 1).setNumberFormat('yyyy/mm/dd');
+      row = addRow(defaultTheme);
     }
 
     sh.getRange(row, LOG_FIELDS[p.field]).setNumberFormat('@').setValue(value);
     sh.getRange(row, 9, 1, 2).setValues([[me.email, now]]);
     sh.getRange(row, 10).setNumberFormat('yyyy/mm/dd hh:mm');
-    return { updatedAt: Utilities.formatDate(now, TZ, 'M/d HH:mm'), updatedBy: me.email };
+    return { updatedAt: Utilities.formatDate(now, TZ, 'M/d HH:mm'), updatedBy: me.email, slot: wrote };
   } finally {
     lock.releaseLock();
   }
 }
 
 const COMMENT_FIELDS = ['plan', 'done', 'next'];
+const COMMENT_FIELD_RE = /^(plan|done|next)(@[A-Za-z0-9_-]{1,20})?$/; // 'done' または 'done@T05'
 const NOTIF_LIMIT = 30;
 
 function threadKey_(date, memberId, field) {
@@ -1410,7 +1454,7 @@ function cleanText_(text) {
 function addComment(p) {
   const me = me_();
   if (!me.email || (!me.memberId && !me.isTeacher)) throw new Error('コメントは部員と先生だけが書けます。');
-  if (!COMMENT_FIELDS.includes(p.field)) throw new Error('コメントできない欄です。');
+  if (!COMMENT_FIELD_RE.test(String(p.field))) throw new Error('コメントできない欄です。');
   const date = parseKey_(p.date);
   const text = cleanText_(p.text);
   if (!text) throw new Error('コメントが空です。');
@@ -1469,7 +1513,7 @@ function markReadMany(keys) {
     const add = [];
     keys.slice(0, 200).forEach(k => {
       const key = String(k);
-      if (!/^\d{4}-\d{2}-\d{2}\|[^|]+\|(plan|done|next)$/.test(key)) return;
+      if (!/^\d{4}-\d{2}-\d{2}\|[^|]+\|(plan|done|next)(@[A-Za-z0-9_-]{1,20})?$/.test(key)) return;
       const hit = reads.get(key);
       if (hit) sh.getRange(hit.row, 3).setValue(now);
       else add.push([me.email, key, now]);
@@ -1586,6 +1630,25 @@ function saveMilestone(p) {
       sh.getRange(row, 1, 1, 10).setValues([[Utilities.getUuid(), themeId, p.kind, title, due, state, me.email, now, '', '']]);
     }
     sh.getRange(2, 5, sh.getLastRow() - 1, 1).setNumberFormat('yyyy/mm/dd');
+  } finally {
+    lock.releaseLock();
+  }
+  return getMilestones();
+}
+
+function setMilestoneState(id, state) {
+  const me = me_();
+  if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
+  if (!MS_STATES.includes(state)) throw new Error('状態が正しくありません。');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const hit = readMilestones_().find(m => m.id === String(id));
+    if (!hit) throw new Error('予定が見つかりません（削除された可能性があります）。');
+    if (!canEditMilestone_(me, hit.themeIds)) throw new Error('この予定は変更できません（ほかのテーマも含むものは先生が変更します）。');
+    const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.MILESTONE);
+    sh.getRange(hit.row, 6).setValue(state);
+    sh.getRange(hit.row, 9).setValue(new Date());
   } finally {
     lock.releaseLock();
   }
