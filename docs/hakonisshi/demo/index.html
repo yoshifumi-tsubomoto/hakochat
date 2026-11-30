@@ -360,6 +360,7 @@ function __seed() {
     [at(-1, 17, 0), 's01@example.com', '青木 葵', 'K0004', '作成', '', 'コースの写真を撮って共有フォルダに置く'],
     [at(-1, 17, 0), 's01@example.com', '青木 葵', 'K0004', '担当に入れた', '', 'M002'],
     [at(-2, 17, 0), 's04@example.com', '江口 大翔', 'K0009', '担当に入れた', '', 'M001'],
+    [at(-5, 17, 10), 's01@example.com', '青木 葵', 'K0003', '困っている', '', 'グラフの軸の単位がわからない'],
   ]);
   put(SHEET.TASKNOTIF, [
     ['N1', at(-1, 17, 0), 's02@example.com', '依頼', 'K0004', '青木 葵さんが、あなたを「コースの写真を撮って共有フォルダに置く」の担当に入れました。引き受けられるか答えてください', '青木 葵', ''],
@@ -1157,6 +1158,7 @@ function setupWizardInfo() {
     admin: String(cfg['管理者メール'] || '') || Session.getEffectiveUser().getEmail(),
     scheduleId: id,
     scheduleName,
+    aiConsult: app.aiConsult,
   };
 }
 
@@ -1170,6 +1172,7 @@ function setupWizardSave(p) {
   const orgName = clean(p.orgName).slice(0, 40);
   if (appName && appName !== APP_DEFAULT_NAME) props.setProperty('APP_NAME', appName); else props.deleteProperty('APP_NAME');
   if (orgName) props.setProperty('ORG_NAME', orgName); else props.deleteProperty('ORG_NAME');
+  if (p.aiConsult) props.setProperty('AI_CONSULT', 'on'); else props.deleteProperty('AI_CONSULT');
 
   setConfigValue_('年度', nendo);
   setConfigValue_('行事1の名前', clean(p.event1).slice(0, 20));
@@ -1254,6 +1257,9 @@ button:disabled{opacity:.5}
 <label><input type="radio" name="mode" value="existing"><span>今ある活動予定表を使う</span></label>
 <div class="sub"><input type="text" id="schedule" placeholder="活動予定表のURL"><p class="hint">「年間予定」「祝日」「月予定」のシートがなければ足します。</p></div>
 </div>
+<h3>5. 🤖 AI に相談（タスクの分け方）</h3>
+<label class="mode" style="display:flex;gap:6px;color:#1f2430"><input type="checkbox" id="aiConsult"><span>使う</span></label>
+<p class="hint">タスクの画面で、締切までのタスクの分け方を、学校で使ってよい AI（Gemini など）に聞く相談文を作ります。相談文には<b>日誌の本文</b>（最近3週間。名前は「部員A」などに置き換え、メール・出欠は入れない）が入り、使う人がコピーして AI に貼ります。<b>学校や市が、外部の AI に日誌の内容を渡してよいと決めているときだけ</b>入れてください。あとから「🎨 アプリの表示」でも変えられます。</p>
 <p class="err" id="err"></p>
 <button id="save">保存して準備する</button>
 </div>
@@ -1263,6 +1269,7 @@ const $=id=>document.getElementById(id);
 google.script.run.withSuccessHandler(i=>{
  $('appName').value=i.appName;$('orgName').value=i.orgName;$('nendo').value=i.nendo;
  $('event1').value=i.event1;$('event2').value=i.event2;$('admin').value=i.admin;
+ $('aiConsult').checked=!!i.aiConsult;
  if(i.scheduleId){$('schName').textContent=i.scheduleName;document.querySelector('[value=keep]').checked=true;}
  else{$('keepRow').hidden=true;document.querySelector('[value=new]').checked=true;}
 }).setupWizardInfo();
@@ -1281,7 +1288,7 @@ $('save').onclick=()=>{
   if(r.scheduleUrl){const a=document.createElement('a');a.href=r.scheduleUrl;a.textContent='活動予定表を開く';d.appendChild(a);}
  }).withFailureHandler(e=>{$('save').disabled=false;$('save').textContent='保存して準備する';$('err').textContent=e.message||e;})
  .setupWizardSave({appName:$('appName').value,orgName:$('orgName').value,nendo:$('nendo').value,event1:$('event1').value,
-  event2:$('event2').value,admin:$('admin').value,scheduleMode:mode,folder:$('folder').value,schedule:$('schedule').value});
+  event2:$('event2').value,admin:$('admin').value,scheduleMode:mode,folder:$('folder').value,schedule:$('schedule').value,aiConsult:$('aiConsult').checked});
 };
 <\/script></body></html>`;
 
@@ -2337,6 +2344,9 @@ function taskView_(ctx, t, assignedByMe) {
     mySpent: (ctx.mySpent && ctx.mySpent[t.id]) || {},    // 自分が記録した時間（日付 → 時間）
     remain: t.remain !== '' ? t.remain : (t.est !== '' ? Math.max(0, t.est - ((ctx.spent && ctx.spent[t.id]) || 0)) : ''),
     remainSet: t.remain !== '',
+    ai: t.memo === 'AI案', // 🤖 AI の案から足したもの
+    lastMove: (ctx.lastMove && ctx.lastMove[t.id]) || '',     // 最後に動いた日（履歴・時間の記録）
+    stuckSince: t.stuck ? ((ctx.stuckSince && ctx.stuckSince[t.id]) || '') : '', // 🆘 を付けた日
     canManage: canManageTask_(ctx, t), canWork: canWorkTask_(ctx, t), canAssign: canAssignTask_(ctx, t.themeId),
   };
 }
@@ -2344,14 +2354,21 @@ function taskView_(ctx, t, assignedByMe) {
 function getTasks(ctx) {
   ctx = ctx && ctx.me ? ctx : taskContext_();
   const mine = new Set();
-  if (ctx.me.email) {
-    readTaskHistory_().forEach(h => {
-      if (h.email === ctx.me.email && h.action === '担当に入れた' && h.after && h.after !== ctx.me.memberId) mine.add(h.taskId);
-    });
-  }
+
+  ctx.lastMove = {};
+  ctx.stuckSince = {};
+  const day = ms => Utilities.formatDate(new Date(ms), TZ, 'yyyy-MM-dd');
+  readTaskHistory_().forEach(h => {
+    if (ctx.me.email && h.email === ctx.me.email && h.action === '担当に入れた' && h.after && h.after !== ctx.me.memberId) mine.add(h.taskId);
+    if (!h.at) return;
+    const d = day(h.at);
+    if (!ctx.lastMove[h.taskId] || ctx.lastMove[h.taskId] < d) ctx.lastMove[h.taskId] = d;
+    if (h.action === '困っている') ctx.stuckSince[h.taskId] = d; // 古い順に並んでいるので、最後に付けた日が残る
+  });
   ctx.spent = {};
   ctx.mySpent = {};
   readTaskTimes_().forEach(r => {
+    if (!ctx.lastMove[r.taskId] || ctx.lastMove[r.taskId] < r.date) ctx.lastMove[r.taskId] = r.date;
     ctx.spent[r.taskId] = (ctx.spent[r.taskId] || 0) + r.hours;
     if (r.memberId === ctx.me.memberId) {
       const m = ctx.mySpent[r.taskId] = ctx.mySpent[r.taskId] || {};
@@ -2775,6 +2792,90 @@ function saveAvail(memberId, rows) {
   return availView_(me);
 }
 
+function addTaskDrafts(p) {
+  const ctx = taskContext_();
+  if (!ctx.me.email || (!ctx.me.memberId && !ctx.me.isTeacher)) throw new Error('タスクは部員と先生だけが足せます。');
+  if (!aiConsultOn_()) throw new Error('「AI に相談」は使わない設定になっています。');
+  const themeId = String(p && p.themeId || MS_ALL);
+  if (themeId !== MS_ALL && !listThemes_().some(x => x.id === themeId)) throw new Error('班が見つかりません。');
+  const msId = String(p && p.msId || '');
+  if (msId && !readMilestones_().some(m => m.id === msId)) throw new Error('つながる締切・目標が見つかりません。');
+  const items = (p && Array.isArray(p.items) ? p.items : []).map(x => {
+    const title = cleanText_(x.title).replace(/\s*\n\s*/g, ' ').slice(0, 80);
+    let est = x.est === '' || x.est == null ? '' : Math.round(Number(x.est) * 2) / 2;
+    if (est !== '' && (!Number.isFinite(est) || est <= 0 || est > 100)) est = '';
+    return { title, est, priority: TASK_PRIORITIES.includes(x.priority) ? x.priority : 'できれば',
+      cond: cleanText_(x.cond).replace(/\s*\n\s*/g, ' ').slice(0, 120) };
+  }).filter(x => x.title);
+  if (!items.length) throw new Error('足すタスクがありません。');
+  if (items.length > 30) throw new Error('一度に足せるのは30件までです。');
+  return taskLock_(() => {
+    const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TASK, HEADERS[SHEET.TASK]);
+    const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues() : [];
+    let no = Math.max(0, ...rows.map(r => { const m = String(r[0]).match(/^K(\d+)$/); return m ? Number(m[1]) : 0; }));
+    const now = Date.now();
+    items.forEach(x => {
+      no++;
+      const task = { row: sh.getLastRow() + 1, id: 'K' + String(no).padStart(4, '0'), themeId, msId, title: x.title, cond: x.cond,
+        priority: x.priority, assignees: [], pending: [], wants: [], est: x.est, due: '', state: '未着手', stuck: '',
+        createdBy: ctx.me.email, created: now, updated: now, doneAt: 0, doneBy: '', memo: 'AI案', remain: '' };
+      logTask_(ctx, task.id, '作成（🤖 AI の案から）', '', x.title);
+      writeTask_(sh, task);
+    });
+    return { tasks: getTasks(ctx) };
+  });
+}
+
+const AI_JOURNAL_DAYS = 21; // 最近3週間
+const AI_JOURNAL_MAX = 60;  // 多すぎるときは新しいほうから
+
+function aiJournal(themeId) {
+  const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名']);
+  const me = currentUser_(members, getConfig());
+  if (!me.memberId && !me.isTeacher) throw new Error('部員と先生だけが使えます。');
+  if (!aiConsultOn_()) throw new Error('「AI に相談」は使わない設定になっています（先生が「🎨 アプリの表示」で入れられます）。');
+  themeId = String(themeId || MS_ALL);
+  const from = dkey_(new Date(Date.now() - AI_JOURNAL_DAYS * 86400000));
+  const belong = readBelongMap_();
+  let rows = readLog_().filter(r => r.date >= from && (r.plan || r.done || r.next) &&
+    (themeId === MS_ALL || r.themeId === themeId || (!r.themeId && (belong[r.memberId] || []).includes(themeId))))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.memberId < b.memberId ? -1 : 1));
+  if (rows.length > AI_JOURNAL_MAX) rows = rows.slice(-AI_JOURNAL_MAX);
+
+  const label = {};
+  let n = 0;
+  const nextLabel = () => { const i = n++; return '部員' + String.fromCharCode(65 + (i % 26)) + (i >= 26 ? Math.floor(i / 26) : ''); };
+  rows.forEach(r => { if (!label[r.memberId]) label[r.memberId] = nextLabel(); });
+  const pairs = [];
+  const seen = {};
+  members.forEach(m => {
+    const id = String(m['部員ID']);
+    const teacher = m['区分'] === '教員';
+    if (!teacher && !label[id]) label[id] = nextLabel();
+    const to = teacher ? '先生' : label[id];
+    const full = normalizeName(m['氏名']);
+    const parts = full.split(' ');
+    const add = (from, word) => { if (from && from.length >= 2) { pairs.push([from, word]); seen[from] = (seen[from] || 0) + 1; } };
+    if (teacher) { add(full.replace(/ /g, '') + '先生', '先生'); add(parts[0] + '先生', '先生'); }
+    add(full, to);
+    add(full.replace(/ /g, ''), to);
+    if (parts.length > 1) { add(parts[0], to); add(parts[1], to); }
+
+    parts.filter(p => p.length === 1).forEach(p => ['さん', 'くん', 'ちゃん'].forEach(k => add(p + k, to + k)));
+  });
+
+  const map = pairs.map(([f, t]) => [f, seen[f] > 1 ? '（名前）' : t]).sort((a, b) => b[0].length - a[0].length);
+  const clean = s => {
+    let t = String(s || '').replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '（メール）').replace(/\s*\n\s*/g, ' ').trim();
+    map.forEach(([f, to]) => { t = t.split(f).join(to); });
+    return t.length > 200 ? t.slice(0, 200) + '…' : t;
+  };
+  return {
+    days: AI_JOURNAL_DAYS,
+    rows: rows.map(r => ({ date: r.date, who: label[r.memberId], plan: clean(r.plan), done: clean(r.done), next: clean(r.next) })),
+  };
+}
+
 const APP_DEFAULT_NAME = 'ハコ日誌';
 const APP_LINK_MAX = 3;
 
@@ -2807,7 +2908,12 @@ function getAppSettings_() {
     color: APP_COLORS[color] ? color : '',
     colors: APP_COLORS,
     links: Array.isArray(links) ? links.filter(l => l && l.name && /^https:\/\//.test(l.url)).slice(0, APP_LINK_MAX) : [],
+    aiConsult: aiConsultOn_(),
   };
+}
+
+function aiConsultOn_() {
+  return PropertiesService.getScriptProperties().getProperty('AI_CONSULT') === 'on';
 }
 
 function saveAppSettings(s) {
@@ -2832,11 +2938,12 @@ function saveAppSettings(s) {
   put('ORG_NAME', orgName);
   put('THEME_COLOR', color);
   put('APP_LINKS', links.length ? JSON.stringify(links) : '');
+  if (typeof s.aiConsult === 'boolean') put('AI_CONSULT', s.aiConsult ? 'on' : '');
   return getAppSettings_();
 }
 
   if (!__loadState()) __seed();
-  const __api = { getBootstrap: getBootstrap, saveAppSettings: saveAppSettings, getDay: getDay, saveField: saveField, saveDayPlan: saveDayPlan, addComment: addComment, markReadMany: markReadMany, editComment: editComment, deleteComment: deleteComment, saveMemberThemes: saveMemberThemes, getHistory: getHistory, recheckSafety: recheckSafety, saveTheme: saveTheme, hideMilestone: hideMilestone, setMilestoneState: setMilestoneState, saveMilestone: saveMilestone, deleteMilestone: deleteMilestone, getTimeline: getTimeline, addTaskTime: addTaskTime, setTaskRemaining: setTaskRemaining, setTaskState: setTaskState, setTaskStuck: setTaskStuck, respondTask: respondTask, wantTask: wantTask, saveAvail: saveAvail, saveTask: saveTask, deleteTask: deleteTask, getTaskHistory: getTaskHistory, markTaskNotifsRead: markTaskNotifsRead };
+  const __api = { getBootstrap: getBootstrap, saveAppSettings: saveAppSettings, getDay: getDay, saveField: saveField, saveDayPlan: saveDayPlan, addComment: addComment, markReadMany: markReadMany, editComment: editComment, deleteComment: deleteComment, saveMemberThemes: saveMemberThemes, getHistory: getHistory, recheckSafety: recheckSafety, saveTheme: saveTheme, hideMilestone: hideMilestone, setMilestoneState: setMilestoneState, saveMilestone: saveMilestone, deleteMilestone: deleteMilestone, getTimeline: getTimeline, addTaskTime: addTaskTime, setTaskRemaining: setTaskRemaining, setTaskState: setTaskState, setTaskStuck: setTaskStuck, respondTask: respondTask, wantTask: wantTask, saveAvail: saveAvail, aiJournal: aiJournal, addTaskDrafts: addTaskDrafts, saveTask: saveTask, deleteTask: deleteTask, getTaskHistory: getTaskHistory, markTaskNotifsRead: markTaskNotifsRead };
 
   // google.script.run の代わり（本物と同じく、やり取りするデータはコピーして渡す）
   const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -3185,6 +3292,10 @@ function saveAppSettings(s) {
   .checks input { width: 18px; height: 18px; }
   .checks .swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; }
   .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  /* 長い画面でも、右上の ✕ と下のボタンはいつも見えるように */
+  .dlg-x { position: sticky; top: -8px; float: right; z-index: 2; margin: -8px -10px 4px 8px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--muted); font-size: 13px; font-weight: 600; line-height: 1.2; cursor: pointer; box-shadow: 0 1px 4px rgba(0,0,0,.08); white-space: nowrap; }
+  .dlg-x:hover { color: var(--text, #111); border-color: #9aa3af; }
+  dialog .dialog-actions { position: sticky; bottom: -18px; z-index: 2; background: #fff; margin: 10px -20px -18px; padding: 10px 20px 14px; border-top: 1px solid var(--line); }
   .primary { border: 0; background: var(--accent); color: #fff; border-radius: 8px; padding: 6px 16px; cursor: pointer; min-height: 36px; }
   .primary:disabled { opacity: .5; cursor: default; }
   .notice button { margin-left: 8px; }
@@ -3327,6 +3438,30 @@ function saveAppSettings(s) {
   .av-add { display: block; margin: 4px 0; }
   @media (max-width: 560px) { .av-row { grid-template-columns: 7em 1fr; } .av-row input { grid-column: 1 / -1; } }
   .tk-wanted { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: #eaf2ff; color: var(--accent); font-weight: 600; font-size: 14px; }
+  dialog.wide { width: min(760px, calc(100vw - 32px)); }
+  .ai-prompt { font-size: 12px; font-family: inherit; }
+  .ai-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 4px 0 10px; }
+  .ai-note { background: #f3f0ff; border: 1px solid #ddd3ff; border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+  .ai-rows { display: grid; gap: 6px; max-height: 40vh; overflow-y: auto; margin: 6px 0; }
+  .ai-row { display: grid; grid-template-columns: auto 1fr auto auto; gap: 4px 8px; align-items: center; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }
+  .ai-row.off { opacity: .5; }
+  .ai-row .ai-cond, .ai-row .ld-warn { grid-column: 2 / -1; }
+  .ai-h { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; }
+  .ai-est { width: 4.5em; }
+  .tk-tag.ai { border-color: #ddd3ff; }
+  .as-ai { border-top: 1px solid var(--line); padding-top: 8px; }
+  .as-ai-l { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+  .al-toggle { color: #b26a00; border-color: #f0d9a8; }
+  .al-toggle.high { color: #b42318; border-color: #f5c2bd; background: #fff5f4; }
+  .al-toggle.on { box-shadow: inset 0 0 0 1px currentColor; }
+  .al-box { margin: 10px 10px 0; padding: 8px 12px; border: 1px solid #f0d9a8; border-radius: 8px; background: #fffdf6; }
+  .al-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+  .al-item { display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: start; font-size: 13px; }
+  .al-lv { font-size: 11px; font-weight: 700; border-radius: 4px; padding: 1px 6px; white-space: nowrap; background: #fdf1d2; color: #8a5a00; }
+  .al-item.high .al-lv { background: #fde2df; color: #b42318; }
+  .al-task { font-weight: 600; cursor: pointer; color: var(--accent); }
+  .al-ask { color: var(--muted); margin-top: 2px; }
+  .al-inline { font-size: 12px; color: #b42318; font-weight: 600; margin: 2px 0; }
   .tk-more { font-size: 13px; justify-self: start; padding: 2px 4px; }
   .notif.read { opacity: .65; }
   .notif-h { font-size: 14px; margin: 10px 0 0; }
@@ -3488,7 +3623,7 @@ function saveAppSettings(s) {
       <select id="themeWho" aria-label="部員を選ぶ" hidden></select>
       <div id="themeChecks" class="checks"></div>
       <div class="dialog-actions">
-        <button type="button" class="ghost" id="themeCancel">やめる</button>
+        <button type="button" class="ghost" id="themeCancel">保存せずに閉じる</button>
         <button type="submit" class="primary" id="themeSave">保存</button>
       </div>
     </form>
@@ -3513,9 +3648,11 @@ function saveAppSettings(s) {
           <button type="button" class="ghost" id="asChatAdd">リンクに入れる</button>
         </div>
       </div>
+      <div class="field as-ai"><label class="as-ai-l"><input type="checkbox" id="asAi"> 🤖 AI に相談を使う</label>
+        <p class="hint">タスクの画面に「🤖 AI に相談」を出します。締切までのタスクの分け方を、学校で使ってよい AI（Gemini など）に聞く相談文を作ります。相談文には<b>日誌の本文</b>（最近3週間。名前は「部員A」などに置き換え、メール・出欠は入れない）が入り、使う人がコピーして AI に貼ります。<b>学校や市が、外部の AI に日誌の内容を渡してよいと決めているときだけ</b>入れてください。</p></div>
       <p class="field-err" id="asErr"></p>
       <div class="dialog-actions">
-        <button type="button" class="ghost" id="asClose">やめる</button>
+        <button type="button" class="ghost" id="asClose">保存せずに閉じる</button>
         <button type="submit" class="primary" id="asSave">保存</button>
       </div>
     </form>
@@ -3566,7 +3703,7 @@ function saveAppSettings(s) {
       <div class="dialog-actions">
         <button type="button" class="ghost danger-text" id="msDelete" hidden>削除</button>
         <span class="spacer"></span>
-        <button type="button" class="ghost" id="msCancel">やめる</button>
+        <button type="button" class="ghost" id="msCancel">保存せずに閉じる</button>
         <button type="submit" class="primary" id="msSave">保存</button>
       </div>
     </form>
@@ -3594,10 +3731,30 @@ function saveAppSettings(s) {
         <button type="button" class="ghost danger-text" id="tkDelete" hidden>削除</button>
         <button type="button" class="ghost" id="tkHistBtn" hidden>履歴</button>
         <span class="spacer"></span>
-        <button type="button" class="ghost" id="tkCancel">閉じる</button>
+        <button type="button" class="ghost" id="tkCancel">保存せずに閉じる</button>
         <button type="submit" class="primary" id="tkSave">足す</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- 🤖 AI に相談 -->
+  <dialog id="aiDialog" class="wide" aria-labelledby="aiTitle">
+    <div>
+      <h2 id="aiTitle">🤖 AI に相談</h2>
+      <p class="hint">締切までのタスクの分け方を、学校で使ってよい AI（Gemini など）に相談します。相談文には、締切・タスクの進み具合と、<b>最近3週間の日誌の本文</b>が入ります。<b>名前は「部員A」などに置き換え、メール・出欠・コメントは入れません。</b>送る前に読んで、送りたくないところ（体調や気持ちのことなど）は消してください。</p>
+      <label class="field">どの締切・目標のために<select id="aiMs"></select></label>
+      <div class="field">① 相談文（送る前に読んで、直したり消したりできます）<textarea id="aiPrompt" rows="8" class="ai-prompt"></textarea></div>
+      <div class="ai-steps"><button type="button" class="primary" id="aiCopy">📋 相談文をコピー</button>
+        <a href="https://gemini.google.com/app" target="_blank" rel="noopener">Gemini を開く ↗</a>
+        <span class="hint">AI のチャットに貼り、質問に答えてから、最後の表を受け取ります。</span></div>
+      <div class="field">② AI の返事の表をここに貼る<textarea id="aiReply" rows="5" placeholder="| 内容 | 予定時間 | 優先度 | 完了の条件 | の表を貼る"></textarea></div>
+      <div class="ai-steps"><button type="button" class="ghost" id="aiRead">表を読み取る</button></div>
+      <div id="aiPreview"></div>
+      <p class="field-err" id="aiErr"></p>
+      <div class="dialog-actions"><span class="spacer"></span>
+        <button type="button" class="ghost" id="aiClose">閉じる</button>
+        <button type="button" class="primary" id="aiAdd" hidden>選んだものをタスクに足す</button></div>
+    </div>
   </dialog>
 
   <!-- 都合（使える時間の例外） -->
@@ -3610,7 +3767,7 @@ function saveAppSettings(s) {
       <p class="field-err" id="avErr"></p>
       <div class="dialog-actions">
         <span class="spacer"></span>
-        <button type="button" class="ghost" id="avCancel">閉じる</button>
+        <button type="button" class="ghost" id="avCancel">保存せずに閉じる</button>
         <button type="submit" class="primary" id="avSave">保存</button>
       </div>
     </form>
@@ -3632,6 +3789,25 @@ function saveAppSettings(s) {
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.3.0",
+      "date": "2026-11-30",
+      "items": [
+        {
+          "text": "タスクの班の見出しに「⚠ 気になること」を出します。期限切れ・期限に間に合わない見込み・🆘 が3日以上そのまま・進行中のまま1週間動きなし・予定より5割多くかかりそう・担当者募集中のまま期限まで1週間・2週間の負荷が使える時間を超える人を、決まりで見つけて、班への問いかけと一緒に出します（AI は使いません）"
+        },
+        {
+          "text": "「🤖 AI に相談」を足しました（先生が使う設定にしたときだけ出ます）。締切までのタスクの分け方を、学校で使ってよい AI（Gemini など）に聞く相談文を作ります。相談文には締切・タスクの進み具合と最近3週間の日誌が入ります（名前は「部員A」などに置き換え、メール・出欠・コメントは入れません）。AI の返事の表を貼り戻すと、選んだものを「担当者募集中」のタスクとして足せます"
+        },
+        {
+          "text": "どの画面にも右上に「✕ 保存せずに閉じる」（見るだけの画面は「✕ 閉じる」）を付けました。下のボタンも、スクロールしても見えます"
+        },
+        {
+          "text": "「🤖 AI に相談」は、ふだんは使わない設定です。使うときは「🎨 アプリの表示」のいちばん下の「🤖 AI に相談を使う」に✓を入れてください（初期設定の画面の「5」でも選べます）。相談文には日誌の本文が入り、使う人がコピーして AI に貼るので、学校や市が外部の AI に日誌の内容を渡してよいと決めているときだけ入れてください",
+          "teacher": true
+        }
+      ]
+    },
     {
       "v": "1.2.0",
       "date": "2026-11-29",
@@ -3857,6 +4033,13 @@ function saveAppSettings(s) {
     $('asClose').addEventListener('click', () => $('asDialog').close());
     $('asChatAdd').addEventListener('click', addChatLink);
     $('asForm').addEventListener('submit', e => { e.preventDefault(); saveAppSettingsForm(); });
+
+    document.querySelectorAll('dialog').forEach(d => {
+
+      const save = d.id !== 'tmDialog' && !!d.querySelector('button[type=submit]');
+      const label = save ? '保存せずに閉じる' : '閉じる';
+      d.prepend(el('button', { type: 'button', class: 'dlg-x', title: label, onclick: () => d.close() }, '✕ ' + label));
+    });
     window.addEventListener('beforeunload', e => {
       if (S.dirty.size || S.saving || S.planDirty != null) { e.preventDefault(); e.returnValue = ''; }
     });
@@ -3940,6 +4123,7 @@ function saveAppSettings(s) {
       el('input', { type: 'url', placeholder: 'https://…', value: l.url, 'aria-label': `リンク${i + 1}のURL` }))));
     $('asErr').textContent = '';
     $('asChatUrl').value = '';
+    $('asAi').checked = !!a.aiConsult;
     $('asDialog').showModal();
   }
 
@@ -3968,11 +4152,12 @@ function saveAppSettings(s) {
     const bad = links.find(l => !l.name || !/^https:\/\//.test(l.url));
     if (bad) { $('asErr').textContent = 'リンクは、名前と https:// で始まるURLを両方入れてください'; return; }
     $('asSave').disabled = true;
-    run('saveAppSettings', { appName: $('asApp').value, orgName: $('asOrg').value, color: checked ? checked.value : '', links }).then(a => {
+    run('saveAppSettings', { appName: $('asApp').value, orgName: $('asOrg').value, color: checked ? checked.value : '', links, aiConsult: $('asAi').checked }).then(a => {
       $('asSave').disabled = false;
       S.boot.appSettings = a;
       applyAppSettings();
       renderMe();
+      rerenderTasks(); // 「🤖 AI に相談」のボタンを出す・消す
       $('asDialog').close();
       toast('アプリの表示を保存しました');
     }).catch(err => { $('asSave').disabled = false; $('asErr').textContent = String(err.message || err); });
@@ -5498,7 +5683,8 @@ function saveAppSettings(s) {
     return el('div', { class: 'tk-card' + (t.assignees.length ? '' : ' open') + (t.state === '完了' ? ' done' : '') +
         (t.state === '中止' ? ' stop' : '') + (t.stuck ? ' stuck' : ''),
       onclick: () => openTaskDialog(t), title: '押すと詳しく見られます' },
-      el('div', { class: 'tk-top' }, priTag(t.priority), el('span', { class: 'tk-title' }, t.title)),
+      el('div', { class: 'tk-top' }, priTag(t.priority), el('span', { class: 'tk-title' }, t.title),
+        t.ai ? el('span', { class: 'tk-tag ai', title: 'AI の案から足したタスク' }, '🤖') : null),
       withTheme ? el('div', { class: 'tk-meta' }, taskThemeTag(t.themeId)) : null,
       el('div', { class: 'tk-meta' }, taskWho(t)),
       t.stuck ? el('div', { class: 'tk-stuck' }, '🆘 ' + t.stuck) : null,
@@ -5519,6 +5705,7 @@ function saveAppSettings(s) {
     S.tkChart = new Set();   // バーンアップを開いている班
     S.tkBurnMs = new Map();  // 班 → グラフで見る締切（'' は全部）
     S.tkOpenDone = new Set(); // 「ほか○件を見る」で完了の列を開いている班
+    S.tkAlerts = new Set();   // 「⚠ 気になること」を開いている班
     $('tkAdd').addEventListener('click', () => openTaskDialog(null));
     $('tkTheme').addEventListener('change', renderTasks);
     $('tkShowDone').addEventListener('change', renderTasks);
@@ -5527,6 +5714,11 @@ function saveAppSettings(s) {
     $('tkHistBtn').addEventListener('click', loadTaskHistory);
     $('tkFTheme').addEventListener('change', () => { fillTaskMs($('tkFMs').value); renderWhoChecks(); });
     $('tkForm').addEventListener('submit', e => { e.preventDefault(); saveTaskFromDialog(); });
+    $('aiMs').addEventListener('change', () => { fillAiPrompt(); renderAiPreview(); });
+    $('aiCopy').addEventListener('click', copyAiPrompt);
+    $('aiRead').addEventListener('click', readAiReply);
+    $('aiAdd').addEventListener('click', addAiTasks);
+    $('aiClose').addEventListener('click', () => $('aiDialog').close());
     $('tkFDue').addEventListener('input', updateWhoHint);
     $('tkFEst').addEventListener('input', updateWhoHint);
     $('avCancel').addEventListener('click', () => $('avDialog').close());
@@ -5582,6 +5774,7 @@ function saveAppSettings(s) {
       const list = tasks.filter(t => t.themeId === gid && taskVisible(t));
       if (!list.length && (gid === MS_ALL || (th && th.state === '完了')) && !fTheme) return;
       const lead = th ? (th.leaders || []) : [];
+      const alerts = groupAlerts(gid);
       const over = Object.keys(wip).filter(id => wip[id] > WIP_LIMIT && list.some(t => t.state === '進行中' && t.assignees.includes(id)));
       out.push(el('section', { class: 'group tk-group', style: `--gc:${th ? th._color : '#9aa3af'}` },
         el('div', { class: 'group-head' },
@@ -5590,7 +5783,13 @@ function saveAppSettings(s) {
           el('span', { class: 'count' }, `${list.filter(t => t.state !== '完了' && t.state !== '中止').length}件`),
           list.length ? el('button', { type: 'button', class: 'ghost sm bu-toggle' + (S.tkChart.has(gid) ? ' on' : ''), 'aria-expanded': String(S.tkChart.has(gid)),
             onclick: () => { if (S.tkChart.has(gid)) S.tkChart.delete(gid); else S.tkChart.add(gid); renderTasks(); } },
-            S.tkChart.has(gid) ? '📈 グラフを閉じる' : '📈 バーンアップ') : null),
+            S.tkChart.has(gid) ? '📈 グラフを閉じる' : '📈 バーンアップ') : null,
+          alerts.length ? el('button', { type: 'button', class: 'ghost sm al-toggle' + (alerts.some(a => a.lv === 'high') ? ' high' : '') + (S.tkAlerts.has(gid) ? ' on' : ''),
+            'aria-expanded': String(S.tkAlerts.has(gid)), onclick: () => { if (S.tkAlerts.has(gid)) S.tkAlerts.delete(gid); else S.tkAlerts.add(gid); renderTasks(); } },
+            `⚠ 気になること ${alerts.length}`) : null,
+          (me.memberId || me.isTeacher) && (S.boot.appSettings || {}).aiConsult ? el('button', { type: 'button', class: 'ghost sm', title: '締切までのタスクの分け方を、学校で使える AI（Gemini など）に相談する文を作ります',
+            onclick: () => openAiDialog(gid) }, '🤖 AI に相談') : null),
+        S.tkAlerts.has(gid) && alerts.length ? alertBox(alerts) : null,
         S.tkChart.has(gid) ? burnupBox(gid) : null,
         list.length ? el('div', { class: 'tk-board' }, ...TASK_LANES.map(([st, label]) => {
           const done = st === '完了';
@@ -5732,6 +5931,7 @@ function saveAppSettings(s) {
         t.cond ? el('span', { class: 'hint' }, '完了の条件：' + t.cond) : null),
       t.stuck ? el('div', { class: 'tk-stuck' }, '🆘 ' + t.stuck) : null,
       el('div', { class: 'tk-meta' }, taskDue(t) || el('span', { class: 'hint' }, '期限なし'), taskForecast(t), taskNumbers(t), taskMs(t)),
+      ...taskAlerts(t).filter(a => a.lv === 'high').map(a => el('div', { class: 'al-inline', title: a.ask }, '⚠ ' + a.text)),
       taskTimeTools(t),
       el('div', { class: 'tk-acts' },
         inMyPlan(t) ? el('span', { class: 'tk-inplan' }, '📝 予定に入っています')
@@ -5910,6 +6110,64 @@ function saveAppSettings(s) {
           a.memo ? el('span', { class: 'hint' }, `　${a.memo}`) : null)))) : null);
   }
 
+  const ALERT_STOP_DAYS = 7;  // 進行中のまま動きがない日数
+  const ALERT_STUCK_DAYS = 3; // 🆘 を付けたまま
+  const ALERT_OPEN_DAYS = 7;  // 担当者募集中のまま期限まで
+  const ALERT_OVER_RATE = 0.5; // 予定より5割多くかかりそう
+
+  function taskAlerts(t) {
+    if (!isLive(t)) return [];
+    const today = S.boot.today, out = [];
+    const md = mdKey;
+    if (t.due && t.due < today) {
+      out.push({ lv: 'high', text: `期限（${md(t.due)}）を${daysUntil(t.due, today)}日過ぎています`, ask: '期限を延ばすか、残りを分けて手伝ってもらうか、班で決めましょう' });
+    } else if (t.assignees.length) {
+      const f = forecastMap().get(t.id);
+      if (f && t.due && f > t.due) out.push({ lv: 'high', text: `このままだと終わるのは ${md(f)} の見込みで、期限 ${md(t.due)} に間に合いません`, ask: '手伝える人はいますか？ 小さく分けたり、優先度を見直したりできますか？' });
+      else if (f === '') out.push({ lv: 'mid', text: '担当の人の使える時間では、終わる見込みが立ちません', ask: '都合や活動日を確かめて、担当を増やすか期限を相談しましょう' });
+    }
+    if (t.stuck && t.stuckSince && daysUntil(t.stuckSince, today) >= ALERT_STUCK_DAYS) {
+      out.push({ lv: 'high', text: `🆘「${short(t.stuck, 24)}」のまま${daysUntil(t.stuckSince, today)}日たっています`, ask: 'リーダーや先生に15分だけ聞いてみませんか？ ほかの班に聞くのもよい方法です' });
+    }
+    if (t.state === '進行中' && t.lastMove && daysUntil(t.lastMove, today) >= ALERT_STOP_DAYS && !t.stuck) {
+      out.push({ lv: 'mid', text: `進行中のまま${daysUntil(t.lastMove, today)}日、時間の記録も変更もありません`, ask: '今どこで止まっていますか？ 困っていれば 🆘 を付けましょう' });
+    }
+    if (t.est !== '' && t.est > 0 && t.remain !== '') {
+      const total = (t.spent || 0) + Number(t.remain);
+      if (total - t.est > t.est * ALERT_OVER_RATE) {
+        out.push({ lv: 'mid', text: `予定 ${hrs(t.est)}時間に対して、かけた時間＋残りが ${hrs(total)}時間です（予定の${Math.round((total / t.est) * 100)}%）`, ask: 'やり方を見直しますか？ それとも予定を直して、ほかのタスクを減らしますか？' });
+      }
+    }
+    if (!t.assignees.length && t.due && t.due >= today && daysUntil(today, t.due) <= ALERT_OPEN_DAYS) {
+      out.push({ lv: 'mid', text: `担当者募集中のまま、期限まであと${daysUntil(today, t.due)}日です`, ask: 'だれが引き受けますか？ 「🙋 やってみたい」で手を挙げられます' });
+    }
+    return out;
+  }
+
+  function groupAlerts(gid) {
+    const list = [];
+    (S.boot.tasks || []).filter(t => t.themeId === gid).sort(byDue).forEach(t => taskAlerts(t).forEach(a => list.push(Object.assign({ t }, a))));
+    const today = S.boot.today, until = addDaysKey(today, LOAD_DAYS - 1);
+    const ids = new Set();
+    (S.boot.tasks || []).filter(t => t.themeId === gid && isLive(t)).forEach(t => t.assignees.forEach(id => ids.add(id)));
+    ids.forEach(id => {
+      const work = assignedUntil(id, until), cap = availSum(id, today, until);
+      if (work > 0 && work > cap) list.push({ lv: 'mid', text: `${taskName(id)}さんの、この2週間の担当が使える時間を超えています（担当 ${hrs(work)}時間 ／ 使える ${hrs(cap)}時間）`, ask: 'ほかの人と分けられるタスクはありますか？（「負荷の一覧」で見られます）' });
+    });
+    return list.sort((a, b) => (a.lv === b.lv ? 0 : a.lv === 'high' ? -1 : 1));
+  }
+
+  function alertBox(list) {
+    return el('div', { class: 'al-box' },
+      el('ul', { class: 'al-list' }, ...list.map(a => el('li', { class: 'al-item ' + a.lv },
+        el('span', { class: 'al-lv' }, a.lv === 'high' ? '急ぎ' : '気になる'),
+        el('div', {},
+          a.t ? el('a', { class: 'al-task', onclick: () => openTaskDialog(a.t), title: '詳しく見る' }, a.t.title) : null,
+          el('div', {}, a.text),
+          el('div', { class: 'al-ask' }, '💬 ' + a.ask))))),
+      el('p', { class: 'hint' }, 'タスクの期限・見込み・時間・状態から、決まりで見つけたものです（AI は使っていません）。直すと消えます。'));
+  }
+
   function openAvailDialog(id) {
     S.avFor = id;
     S.avExtra = [];
@@ -6000,6 +6258,218 @@ function saveAppSettings(s) {
       }
     });
     return out;
+  }
+
+  const AI_MAX_EST = 3; // 1つのタスクは3時間まで（大きいものは分ける）
+  const AI_JOURNAL_DAYS_C = 21; // 相談文に入れる日誌・終わったタスクの日数（サーバーの AI_JOURNAL_DAYS と同じ）
+
+  function aiMembers(gid) {
+    return S.boot.members.map(m => m.id).filter(id => gid === MS_ALL || (S.boot.memberThemes[id] || []).includes(gid));
+  }
+
+  function openAiDialog(gid) {
+    S.aiGid = gid;
+    S.aiRows = [];
+    const th = S.themeById.get(gid);
+    $('aiTitle').textContent = `🤖 AI に相談：${th ? th.name : '部全体'}`;
+    const list = (S.boot.milestones || []).filter(m => m.state === '予定' && m.due >= S.boot.today &&
+      (m.themeIds.includes(gid) || m.themeIds.includes(MS_ALL))).sort((a, b) => (a.due < b.due ? -1 : 1));
+    $('aiMs').replaceChildren(...list.map(m => el('option', { value: m.id }, `◆ ${mdKey(m.due)} ${m.title}`)),
+      el('option', { value: '' }, '（締切を決めずに相談する）'));
+    $('aiMs').value = list.length ? list[0].id : '';
+    $('aiReply').value = '';
+    $('aiPreview').replaceChildren();
+    $('aiAdd').hidden = true;
+    $('aiErr').textContent = '';
+    S.aiJournal = null;
+    $('aiPrompt').value = '日誌を読み込んでいます…';
+    $('aiCopy').disabled = true;
+    $('aiDialog').showModal();
+
+    run('aiJournal', gid).then(res => {
+      if (S.aiGid !== gid) return;
+      S.aiJournal = res;
+      $('aiCopy').disabled = false;
+      fillAiPrompt();
+    }).catch(err => {
+      S.aiJournal = { days: 21, rows: [], error: true };
+      $('aiCopy').disabled = false;
+      fillAiPrompt();
+      $('aiErr').textContent = '日誌を読み込めなかったので、日誌なしの相談文にしました：' + String(err.message || err);
+    });
+  }
+
+  function fillAiPrompt() {
+    const gid = S.aiGid, today = S.boot.today;
+    const th = S.themeById.get(gid);
+    const ms = (S.boot.milestones || []).find(m => m.id === $('aiMs').value);
+    const ids = aiMembers(gid);
+    const h = S.boot.availHours || { weekday: 1, holiday: 3 };
+    let info = [];
+    S.aiCap = 0;
+    if (ms) {
+      let wk = 0, hol = 0;
+      for (let k = today; k < ms.due; k = addDaysKey(k, 1)) { const d = S.dayMap.get(k); if (d && d.active) { if (d.holiday) hol++; else wk++; } }
+      const last = ms.due > addDaysKey(today, -1) ? addDaysKey(ms.due, -1) : today;
+      S.aiCap = ids.reduce((s, id) => s + availSum(id, today, last), 0);
+      info = [`- 締切・目標：${ms.title}（${ms.due.replace(/-/g, '/')}）`,
+        `- 今日から締切の前日までの活動日：平日 ${wk}日・土日祝 ${hol}日`,
+        `- 締切までに班で使える時間の合計：約 ${hrs(S.aiCap)}時間（1人あたり、平日の活動日は${hrs(h.weekday)}時間・土日祝は${hrs(h.holiday)}時間。来られない日を引いた数）`];
+    } else {
+      info = ['- 締切・目標：まだ決めていない'];
+    }
+    if (!S.aiJournal) return;
+    if (ms && ms.memo) info.push(`- 締切・目標のメモ：${ms.memo.replace(/\s*\n\s*/g, ' ')}`);
+
+    const recent = addDaysKey(today, -AI_JOURNAL_DAYS_C);
+    const tasks = (S.boot.tasks || []).filter(t => t.themeId === gid && t.state !== '中止' && (!ms || !t.msId || t.msId === ms.id) &&
+      (t.state !== '完了' || !t.doneAt || t.doneAt >= recent)).sort(byDue);
+    const lines = tasks.length ? tasks.map(t => '- ' + [
+      t.title,
+      t.state + (t.state === '完了' && t.doneAt ? `（${mdKey(t.doneAt)}）` : ''),
+      t.priority,
+      `予定 ${t.est !== '' ? hrs(t.est) + '時間' : '未定'}`,
+      `かけた ${hrs(t.spent || 0)}時間`,
+      isLive(t) && t.remain !== '' ? `残り ${hrs(t.remain)}時間` : '',
+      t.due ? `期限 ${mdKey(t.due)}` : '',
+      t.assignees.length ? `担当 ${t.assignees.length}人` : '担当者募集中',
+      t.cond ? `完了の条件：${t.cond}` : '',
+      t.stuck ? `困っていること：${t.stuck}` : '',
+    ].filter(Boolean).join('｜')) : ['- （まだない）'];
+    const jr = S.aiJournal.rows || [];
+    const journal = jr.length ? jr.map(r => `- ${mdKey(r.date)} ${r.who}：` + [
+      r.plan ? `予定「${r.plan}」` : '', r.done ? `やったこと「${r.done}」` : '', r.next ? `次回「${r.next}」` : '',
+    ].filter(Boolean).join('／')) : ['- （この期間の日誌はありません）'];
+    $('aiPrompt').value = [
+      'あなたは、中学校の科学部の班が、締切までの「やること（タスク）」を分けて計画を立てる手伝いをします。',
+      '答えを全部決めてしまうのではなく、班の人が自分たちで考えられるように手伝ってください。',
+      '',
+      '# 班の情報',
+      `- テーマ：${th ? th.name : '部全体'}`,
+      ...info,
+      `- 今日：${today.replace(/-/g, '/')}`,
+      `- 班の人数：${ids.length}人`,
+      '',
+      '# 今あるタスク（最近終わったものも含む）',
+      ...lines,
+      '',
+      `# 最近${AI_JOURNAL_DAYS_C}日の日誌（名前は「部員A」などに置き換えています）`,
+      ...journal,
+      '',
+      '# お願い',
+      '1. まず、計画を立てるために知りたいことを、1回に3つまで質問してください（締切で出すものは何か、もう済んでいることは何か、足りない物はあるか、など）。答えやすいように選択肢を付けてください。質問は3回までにしてください。',
+      '   質問をしたときは、そこで止めて、班の答えを待ってください（答えを聞く前に、案の表を出さないでください）。',
+      '2. 日誌とタスクの進み具合から読み取れること（つまずいていそうなところ、止まっている作業、予定より時間がかかっている作業、締切までに抜けている作業）を指摘してください。指摘には、日誌やタスクのどの言葉・数字からそう考えたかを添え、班への問いかけを1つ付けてください。',
+      '   人ではなく計画について書いてください。だれかを責めたり比べたりしないでください。体調・気持ち・人間関係のことには触れないでください。',
+      '3. 今あるタスクについて、足りないもの・大きすぎるもの・順番の問題があれば指摘してください。',
+      '4. 最後に、足すとよいタスクの案を、次の形の表で出してください（見出しの行も付けてください）。',
+      '',
+      '| 内容 | 予定時間 | 優先度 | 完了の条件 |',
+      '|---|---|---|---|',
+      '| （例）pHを3地点で2回ずつ測る | 2 | 必ず | 6つの値を表に書く |',
+      '',
+      '- 内容は40字まで。予定時間は0.5時間きざみの数字で、1つ3時間まで（大きいものは分けてください）。',
+      '- 優先度は「必ず」「できれば」「余裕があれば」のどれか。',
+      '- 予定時間の合計が、班で使える時間を超えるときは、何を削るか・締切を相談するかの案も書いてください。',
+      '- だれが担当するかは決めないでください（班で決めます）。',
+    ].join('\n');
+  }
+
+  function copyAiPrompt() {
+    const ta = $('aiPrompt');
+
+    const done = () => {
+      $('aiCopy').textContent = '✓ コピーしました。AI のチャットに貼ってください';
+      setTimeout(() => { $('aiCopy').textContent = '📋 相談文をコピー'; }, 4000);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(ta.value).then(done, () => { ta.select(); document.execCommand('copy'); done(); });
+    else { ta.select(); document.execCommand('copy'); done(); }
+  }
+
+  function splitCsvLine(line) {
+    const out = [];
+    let cur = '', q = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (q) {
+        if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; } else if (ch === '"') q = false; else cur += ch;
+      } else if (ch === '"') q = true;
+      else if (ch === ',') { out.push(cur); cur = ''; } else cur += ch;
+    }
+    out.push(cur);
+    return out;
+  }
+
+  function parseAiReply(text) {
+    const rows = [];
+    String(text || '').split(/\r?\n/).forEach(line => {
+      let cells;
+      if (/[|｜\t]/.test(line)) cells = line.split(/[|｜\t]/);
+      else if ((line.match(/,/g) || []).length >= 2) cells = splitCsvLine(line);
+      else return;
+      cells = cells.map(c => c.replace(/\*\*/g, '').trim());
+      if (cells.length && cells[0] === '') cells.shift();
+      if (cells.length && cells[cells.length - 1] === '') cells.pop();
+      if (cells.length < 2 || cells.every(c => /^:?-{2,}:?$/.test(c) || !c)) return;
+      if (/^(内容|タスク)$/.test(cells[0])) return;
+      const title = cells[0].replace(/^[-・\d.\s]+/, '').slice(0, 80);
+      if (!title || /^（例）/.test(title)) return;
+      const n = Number(String(cells[1] || '').replace(/[０-９．]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/[^\d.]/g, ''));
+      const est = Number.isFinite(n) && n > 0 ? Math.round(n * 2) / 2 : '';
+      const pri = TASK_PRI.find(p => String(cells[2] || '').includes(p)) || 'できれば';
+      rows.push({ title, est, priority: pri, cond: String(cells[3] || '').slice(0, 120), on: true });
+    });
+    return rows;
+  }
+
+  function readAiReply() {
+    S.aiRows = parseAiReply($('aiReply').value);
+    $('aiErr').textContent = S.aiRows.length ? '' : '表が見つかりませんでした。AI の返事の「| 内容 | 予定時間 | 優先度 | 完了の条件 |」の表の部分を貼ってください。';
+    renderAiPreview();
+  }
+
+  function renderAiPreview() {
+    const rows = S.aiRows || [];
+    const sum = rows.filter(r => r.on).reduce((s, r) => s + (r.est === '' ? 1 : r.est), 0);
+    const now = (S.boot.tasks || []).filter(t => t.themeId === S.aiGid && isLive(t) && (!$('aiMs').value || t.msId === $('aiMs').value))
+      .reduce((s, t) => s + taskLeft(t), 0);
+    const ms = $('aiMs').value;
+    const over = ms && sum + now > S.aiCap;
+    $('aiPreview').replaceChildren(...(rows.length ? [
+      el('p', { class: 'ai-note' }, '🤖 これは AI が作った案です。確かめて、直してから足してください。担当は、足したあとに班で決めます。'),
+      el('div', { class: 'ai-rows' }, ...rows.map(r => {
+        const cb = el('input', { type: 'checkbox', checked: r.on, 'aria-label': '足す' });
+        cb.addEventListener('change', () => { r.on = cb.checked; renderAiPreview(); });
+        const title = el('input', { type: 'text', value: r.title, maxlength: 80, 'aria-label': '内容' });
+        title.addEventListener('input', () => { r.title = title.value; });
+        const est = el('input', { type: 'number', min: 0, max: 100, step: 0.5, value: r.est, 'aria-label': '予定時間', class: 'ai-est' });
+        est.addEventListener('change', () => { r.est = est.value === '' ? '' : Number(est.value); renderAiPreview(); });
+        const pri = el('select', { 'aria-label': '優先度' }, ...TASK_PRI.map(p => el('option', { value: p, selected: p === r.priority }, p)));
+        pri.addEventListener('change', () => { r.priority = pri.value; });
+        return el('div', { class: 'ai-row' + (r.on ? '' : ' off') }, cb, title, el('span', { class: 'ai-h' }, est, 'h'), pri,
+          r.cond ? el('span', { class: 'hint ai-cond' }, '完了の条件：' + r.cond) : null,
+          r.est !== '' && r.est > AI_MAX_EST ? el('span', { class: 'ld-warn' }, `⚠ ${AI_MAX_EST}時間を超えています。分けると見積もりが当たりやすくなります`) : null);
+      })),
+      el('p', { class: over ? 'ld-warn' : 'hint' },
+        `選んだ案の合計 ${hrs(sum)}時間` + (ms ? `＋今あるタスクの残り ${hrs(now)}時間 ／ 締切までに班で使える時間 約${hrs(S.aiCap)}時間` : '') +
+        (over ? '。⚠ 使える時間を超えています。削る・優先度を下げる・締切を相談する、を班で話し合いましょう' : '')),
+    ] : []));
+    $('aiAdd').hidden = !rows.some(r => r.on);
+    $('aiAdd').textContent = `選んだ ${rows.filter(r => r.on).length}件をタスクに足す`;
+  }
+
+  function addAiTasks() {
+    const items = (S.aiRows || []).filter(r => r.on && r.title.trim())
+      .map(r => ({ title: r.title.trim(), est: r.est, priority: r.priority, cond: r.cond }));
+    if (!items.length) return;
+    $('aiAdd').disabled = true;
+    run('addTaskDrafts', { themeId: S.aiGid, msId: $('aiMs').value, items }).then(res => {
+      $('aiAdd').disabled = false;
+      setTasks(res.tasks);
+      $('aiDialog').close();
+      rerenderTasks();
+      toast(`${items.length}件のタスクを足しました（担当者募集中）。班で担当を決めましょう`);
+    }).catch(err => { $('aiAdd').disabled = false; $('aiErr').textContent = String(err.message || err); });
   }
 
   function fillTaskMs(cur) {

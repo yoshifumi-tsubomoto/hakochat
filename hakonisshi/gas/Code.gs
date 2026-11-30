@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/11/29 23:46:29 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/11/30 17:59:00 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const SHEET = {
@@ -781,6 +781,7 @@ function setupWizardInfo() {
     admin: String(cfg['管理者メール'] || '') || Session.getEffectiveUser().getEmail(),
     scheduleId: id,
     scheduleName,
+    aiConsult: app.aiConsult,
   };
 }
 
@@ -794,6 +795,7 @@ function setupWizardSave(p) {
   const orgName = clean(p.orgName).slice(0, 40);
   if (appName && appName !== APP_DEFAULT_NAME) props.setProperty('APP_NAME', appName); else props.deleteProperty('APP_NAME');
   if (orgName) props.setProperty('ORG_NAME', orgName); else props.deleteProperty('ORG_NAME');
+  if (p.aiConsult) props.setProperty('AI_CONSULT', 'on'); else props.deleteProperty('AI_CONSULT');
 
   setConfigValue_('年度', nendo);
   setConfigValue_('行事1の名前', clean(p.event1).slice(0, 20));
@@ -878,6 +880,9 @@ button:disabled{opacity:.5}
 <label><input type="radio" name="mode" value="existing"><span>今ある活動予定表を使う</span></label>
 <div class="sub"><input type="text" id="schedule" placeholder="活動予定表のURL"><p class="hint">「年間予定」「祝日」「月予定」のシートがなければ足します。</p></div>
 </div>
+<h3>5. 🤖 AI に相談（タスクの分け方）</h3>
+<label class="mode" style="display:flex;gap:6px;color:#1f2430"><input type="checkbox" id="aiConsult"><span>使う</span></label>
+<p class="hint">タスクの画面で、締切までのタスクの分け方を、学校で使ってよい AI（Gemini など）に聞く相談文を作ります。相談文には<b>日誌の本文</b>（最近3週間。名前は「部員A」などに置き換え、メール・出欠は入れない）が入り、使う人がコピーして AI に貼ります。<b>学校や市が、外部の AI に日誌の内容を渡してよいと決めているときだけ</b>入れてください。あとから「🎨 アプリの表示」でも変えられます。</p>
 <p class="err" id="err"></p>
 <button id="save">保存して準備する</button>
 </div>
@@ -887,6 +892,7 @@ const $=id=>document.getElementById(id);
 google.script.run.withSuccessHandler(i=>{
  $('appName').value=i.appName;$('orgName').value=i.orgName;$('nendo').value=i.nendo;
  $('event1').value=i.event1;$('event2').value=i.event2;$('admin').value=i.admin;
+ $('aiConsult').checked=!!i.aiConsult;
  if(i.scheduleId){$('schName').textContent=i.scheduleName;document.querySelector('[value=keep]').checked=true;}
  else{$('keepRow').hidden=true;document.querySelector('[value=new]').checked=true;}
 }).setupWizardInfo();
@@ -905,7 +911,7 @@ $('save').onclick=()=>{
   if(r.scheduleUrl){const a=document.createElement('a');a.href=r.scheduleUrl;a.textContent='活動予定表を開く';d.appendChild(a);}
  }).withFailureHandler(e=>{$('save').disabled=false;$('save').textContent='保存して準備する';$('err').textContent=e.message||e;})
  .setupWizardSave({appName:$('appName').value,orgName:$('orgName').value,nendo:$('nendo').value,event1:$('event1').value,
-  event2:$('event2').value,admin:$('admin').value,scheduleMode:mode,folder:$('folder').value,schedule:$('schedule').value});
+  event2:$('event2').value,admin:$('admin').value,scheduleMode:mode,folder:$('folder').value,schedule:$('schedule').value,aiConsult:$('aiConsult').checked});
 };
 </script></body></html>`;
 
@@ -1961,6 +1967,9 @@ function taskView_(ctx, t, assignedByMe) {
     mySpent: (ctx.mySpent && ctx.mySpent[t.id]) || {},    // 自分が記録した時間（日付 → 時間）
     remain: t.remain !== '' ? t.remain : (t.est !== '' ? Math.max(0, t.est - ((ctx.spent && ctx.spent[t.id]) || 0)) : ''),
     remainSet: t.remain !== '',
+    ai: t.memo === 'AI案', // 🤖 AI の案から足したもの
+    lastMove: (ctx.lastMove && ctx.lastMove[t.id]) || '',     // 最後に動いた日（履歴・時間の記録）
+    stuckSince: t.stuck ? ((ctx.stuckSince && ctx.stuckSince[t.id]) || '') : '', // 🆘 を付けた日
     canManage: canManageTask_(ctx, t), canWork: canWorkTask_(ctx, t), canAssign: canAssignTask_(ctx, t.themeId),
   };
 }
@@ -1968,14 +1977,21 @@ function taskView_(ctx, t, assignedByMe) {
 function getTasks(ctx) {
   ctx = ctx && ctx.me ? ctx : taskContext_();
   const mine = new Set();
-  if (ctx.me.email) {
-    readTaskHistory_().forEach(h => {
-      if (h.email === ctx.me.email && h.action === '担当に入れた' && h.after && h.after !== ctx.me.memberId) mine.add(h.taskId);
-    });
-  }
+
+  ctx.lastMove = {};
+  ctx.stuckSince = {};
+  const day = ms => Utilities.formatDate(new Date(ms), TZ, 'yyyy-MM-dd');
+  readTaskHistory_().forEach(h => {
+    if (ctx.me.email && h.email === ctx.me.email && h.action === '担当に入れた' && h.after && h.after !== ctx.me.memberId) mine.add(h.taskId);
+    if (!h.at) return;
+    const d = day(h.at);
+    if (!ctx.lastMove[h.taskId] || ctx.lastMove[h.taskId] < d) ctx.lastMove[h.taskId] = d;
+    if (h.action === '困っている') ctx.stuckSince[h.taskId] = d; // 古い順に並んでいるので、最後に付けた日が残る
+  });
   ctx.spent = {};
   ctx.mySpent = {};
   readTaskTimes_().forEach(r => {
+    if (!ctx.lastMove[r.taskId] || ctx.lastMove[r.taskId] < r.date) ctx.lastMove[r.taskId] = r.date;
     ctx.spent[r.taskId] = (ctx.spent[r.taskId] || 0) + r.hours;
     if (r.memberId === ctx.me.memberId) {
       const m = ctx.mySpent[r.taskId] = ctx.mySpent[r.taskId] || {};
@@ -2399,6 +2415,90 @@ function saveAvail(memberId, rows) {
   return availView_(me);
 }
 
+function addTaskDrafts(p) {
+  const ctx = taskContext_();
+  if (!ctx.me.email || (!ctx.me.memberId && !ctx.me.isTeacher)) throw new Error('タスクは部員と先生だけが足せます。');
+  if (!aiConsultOn_()) throw new Error('「AI に相談」は使わない設定になっています。');
+  const themeId = String(p && p.themeId || MS_ALL);
+  if (themeId !== MS_ALL && !listThemes_().some(x => x.id === themeId)) throw new Error('班が見つかりません。');
+  const msId = String(p && p.msId || '');
+  if (msId && !readMilestones_().some(m => m.id === msId)) throw new Error('つながる締切・目標が見つかりません。');
+  const items = (p && Array.isArray(p.items) ? p.items : []).map(x => {
+    const title = cleanText_(x.title).replace(/\s*\n\s*/g, ' ').slice(0, 80);
+    let est = x.est === '' || x.est == null ? '' : Math.round(Number(x.est) * 2) / 2;
+    if (est !== '' && (!Number.isFinite(est) || est <= 0 || est > 100)) est = '';
+    return { title, est, priority: TASK_PRIORITIES.includes(x.priority) ? x.priority : 'できれば',
+      cond: cleanText_(x.cond).replace(/\s*\n\s*/g, ' ').slice(0, 120) };
+  }).filter(x => x.title);
+  if (!items.length) throw new Error('足すタスクがありません。');
+  if (items.length > 30) throw new Error('一度に足せるのは30件までです。');
+  return taskLock_(() => {
+    const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TASK, HEADERS[SHEET.TASK]);
+    const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues() : [];
+    let no = Math.max(0, ...rows.map(r => { const m = String(r[0]).match(/^K(\d+)$/); return m ? Number(m[1]) : 0; }));
+    const now = Date.now();
+    items.forEach(x => {
+      no++;
+      const task = { row: sh.getLastRow() + 1, id: 'K' + String(no).padStart(4, '0'), themeId, msId, title: x.title, cond: x.cond,
+        priority: x.priority, assignees: [], pending: [], wants: [], est: x.est, due: '', state: '未着手', stuck: '',
+        createdBy: ctx.me.email, created: now, updated: now, doneAt: 0, doneBy: '', memo: 'AI案', remain: '' };
+      logTask_(ctx, task.id, '作成（🤖 AI の案から）', '', x.title);
+      writeTask_(sh, task);
+    });
+    return { tasks: getTasks(ctx) };
+  });
+}
+
+const AI_JOURNAL_DAYS = 21; // 最近3週間
+const AI_JOURNAL_MAX = 60;  // 多すぎるときは新しいほうから
+
+function aiJournal(themeId) {
+  const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名']);
+  const me = currentUser_(members, getConfig());
+  if (!me.memberId && !me.isTeacher) throw new Error('部員と先生だけが使えます。');
+  if (!aiConsultOn_()) throw new Error('「AI に相談」は使わない設定になっています（先生が「🎨 アプリの表示」で入れられます）。');
+  themeId = String(themeId || MS_ALL);
+  const from = dkey_(new Date(Date.now() - AI_JOURNAL_DAYS * 86400000));
+  const belong = readBelongMap_();
+  let rows = readLog_().filter(r => r.date >= from && (r.plan || r.done || r.next) &&
+    (themeId === MS_ALL || r.themeId === themeId || (!r.themeId && (belong[r.memberId] || []).includes(themeId))))
+    .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.memberId < b.memberId ? -1 : 1));
+  if (rows.length > AI_JOURNAL_MAX) rows = rows.slice(-AI_JOURNAL_MAX);
+
+  const label = {};
+  let n = 0;
+  const nextLabel = () => { const i = n++; return '部員' + String.fromCharCode(65 + (i % 26)) + (i >= 26 ? Math.floor(i / 26) : ''); };
+  rows.forEach(r => { if (!label[r.memberId]) label[r.memberId] = nextLabel(); });
+  const pairs = [];
+  const seen = {};
+  members.forEach(m => {
+    const id = String(m['部員ID']);
+    const teacher = m['区分'] === '教員';
+    if (!teacher && !label[id]) label[id] = nextLabel();
+    const to = teacher ? '先生' : label[id];
+    const full = normalizeName(m['氏名']);
+    const parts = full.split(' ');
+    const add = (from, word) => { if (from && from.length >= 2) { pairs.push([from, word]); seen[from] = (seen[from] || 0) + 1; } };
+    if (teacher) { add(full.replace(/ /g, '') + '先生', '先生'); add(parts[0] + '先生', '先生'); }
+    add(full, to);
+    add(full.replace(/ /g, ''), to);
+    if (parts.length > 1) { add(parts[0], to); add(parts[1], to); }
+
+    parts.filter(p => p.length === 1).forEach(p => ['さん', 'くん', 'ちゃん'].forEach(k => add(p + k, to + k)));
+  });
+
+  const map = pairs.map(([f, t]) => [f, seen[f] > 1 ? '（名前）' : t]).sort((a, b) => b[0].length - a[0].length);
+  const clean = s => {
+    let t = String(s || '').replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '（メール）').replace(/\s*\n\s*/g, ' ').trim();
+    map.forEach(([f, to]) => { t = t.split(f).join(to); });
+    return t.length > 200 ? t.slice(0, 200) + '…' : t;
+  };
+  return {
+    days: AI_JOURNAL_DAYS,
+    rows: rows.map(r => ({ date: r.date, who: label[r.memberId], plan: clean(r.plan), done: clean(r.done), next: clean(r.next) })),
+  };
+}
+
 const APP_DEFAULT_NAME = 'ハコ日誌';
 const APP_LINK_MAX = 3;
 
@@ -2431,7 +2531,12 @@ function getAppSettings_() {
     color: APP_COLORS[color] ? color : '',
     colors: APP_COLORS,
     links: Array.isArray(links) ? links.filter(l => l && l.name && /^https:\/\//.test(l.url)).slice(0, APP_LINK_MAX) : [],
+    aiConsult: aiConsultOn_(),
   };
+}
+
+function aiConsultOn_() {
+  return PropertiesService.getScriptProperties().getProperty('AI_CONSULT') === 'on';
 }
 
 function saveAppSettings(s) {
@@ -2456,5 +2561,6 @@ function saveAppSettings(s) {
   put('ORG_NAME', orgName);
   put('THEME_COLOR', color);
   put('APP_LINKS', links.length ? JSON.stringify(links) : '');
+  if (typeof s.aiConsult === 'boolean') put('AI_CONSULT', s.aiConsult ? 'on' : '');
   return getAppSettings_();
 }
