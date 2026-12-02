@@ -24,10 +24,10 @@ let __viewer = 'teacher@example.com';
 
 // ---------- スプレッドシート ----------
 // セルの値は JS の値（文字列・数・true/false・Date・''）のまま持つ
-function __mkSheet(name, id) {
+function __mkSheet(name, id, book) {
   const sh = {
     _name: name, _id: id, _rows: [],
-    getName: () => sh._name, getSheetId: () => sh._id,
+    getName: () => sh._name, getSheetId: () => sh._id, getParent: () => book,
     getLastRow: () => {
       let n = sh._rows.length;
       while (n && (sh._rows[n - 1] || []).every((v) => v === '' || v === undefined || v === null)) n--;
@@ -36,6 +36,7 @@ function __mkSheet(name, id) {
     getLastColumn: () => sh._rows.reduce((m, r) => Math.max(m, r.length), 0),
     setFrozenRows: () => sh,
     deleteRow: (n) => { sh._rows.splice(n - 1, 1); return sh; },
+    appendRow: (row) => { sh.getRange(sh.getLastRow() + 1, 1, 1, row.length).setValues([row]); return sh; },
     getDataRange: () => sh.getRange(1, 1, Math.max(sh.getLastRow(), 1), Math.max(sh.getLastColumn(), 1)),
     getRange: (r, c, nr, nc) => {
       if (typeof r === 'string') return __noopRange(); // 'C2:C' など（入力規則だけで使う）
@@ -66,6 +67,9 @@ function __mkRange(sh, r, c, nr, nc) {
         const o = [];
         for (let j = 0; j < nc; j++) {
           const v = row[c - 1 + j];
+          // 活動日シートの「活動」の数式（=IF(K2="",J2,K2="あり")）だけは計算する（活動日の同期で入る）
+          const f = typeof v === 'string' && v.match(/^=IF\(K(\d+)="",J\d+,K\d+="あり"\)$/);
+          if (f) { const rr = sh._rows[Number(f[1]) - 1] || []; o.push(rr[10] === '' || rr[10] == null ? rr[9] === true : rr[10] === 'あり'); continue; }
           o.push(v === undefined || v === null ? '' : (v instanceof Date ? new Date(v.getTime()) : v));
         }
         out.push(o);
@@ -73,6 +77,7 @@ function __mkRange(sh, r, c, nr, nc) {
       return out;
     },
     getValue: () => rg.getValues()[0][0],
+    getDisplayValues: () => rg.getValues().map((row) => row.map((v) => (v instanceof Date ? Utilities.formatDate(v, DEMO_TZ, 'yyyy/MM/dd') : String(v)))),
     setValues: (vals) => {
       vals.forEach((row, i) => {
         const rr = r - 1 + i;
@@ -100,7 +105,7 @@ function __mkBook(id, name) {
     getUrl: () => 'https://docs.google.com/spreadsheets/d/' + id + '/edit',
     getSheets: () => ss._sheets.slice(),
     getSheetByName: (n) => ss._sheets.find((s) => s._name === n) || null,
-    insertSheet: (n) => { const s = __mkSheet(n, ++seq); ss._sheets.push(s); return s; },
+    insertSheet: (n) => { const s = __mkSheet(n, ++seq, ss); ss._sheets.push(s); return s; },
     deleteSheet: (s) => { ss._sheets = ss._sheets.filter((x) => x !== s); },
     getSpreadsheetTimeZone: () => DEMO_TZ,
     setSpreadsheetTimeZone: () => {},
@@ -117,6 +122,7 @@ const SpreadsheetApp = {
   openById: (id) => { if (!__books[id]) throw new Error('ファイルが見つかりません'); return __books[id]; },
   getUi: () => { throw new Error('体験版には、スプレッドシートの画面はありません'); },
   newDataValidation: () => __noopRange(),
+  flush: () => {},
 };
 const PropertiesService = { getScriptProperties: () => ({
   getProperty: (k) => (k in __props ? __props[k] : null),
@@ -178,7 +184,7 @@ function __loadState() {
   Object.keys(st.books).forEach((id) => {
     const ss = __books[id] || __mkBook(id, id);
     ss._sheets = st.books[id].map((s) => {
-      const sh = __mkSheet(s.name, s.id);
+      const sh = __mkSheet(s.name, s.id, ss);
       sh._rows = s.rows.map((r) => r.map((v) => (v && typeof v === 'object' && 'd' in v ? new Date(v.d) : v)));
       return sh;
     });
@@ -253,8 +259,10 @@ function __seed() {
   put(SHEET.DAYS, days);
   const sched = __mkBook('DEMO_SCHEDULE', '活動予定表（見本）');
   const ann = sched.insertSheet('年間予定');
-  ann.getRange(1, 1, 1, 1).setValues([['日付']]);
-  ann.getRange(2, 1, days.length, 1).setValues(days.map((r) => [r[0]]));
+  // 年間予定：A〜I列（日付・日・曜・行事1・行事2・活動予定・時間・活動場所・備考）と、班の列（J列から。取り込みの見本）
+  ann.getRange(1, 1, 1, 12).setValues([['月', '日', '曜', '学校行事', '（予備）', '活動予定', '時間', '活動場所', '備  考', 'ロボット班', '水質調査班', 'ゲーム制作']]);
+  const teamCol = { 3: ['コースを作り直す', '', ''], 7: ['', '採水（2地点）', ''], 10: ['タイムを測る', '', 'ステージ2の敵を作る'], 14: ['', 'pHの表をまとめる', ''] };
+  ann.getRange(2, 1, days.length, 12).setValues(days.map((r, i) => [r[0], r[0].getDate(), r[1], r[6], '', r[3], r[4], r[5], r[8]].concat(teamCol[i - 100] || ['', '', ''])));
 
   // ---- 日誌 ----
   const TXT = {
@@ -396,6 +404,7 @@ const SHEET = {
   TASKTIME: 'タスク実績',
   HIDDEN: '非表示',
   AVAIL: '都合',
+  TEAMPLAN: '班の予定',
 };
 
 const HEADERS = {
@@ -421,6 +430,8 @@ const HEADERS = {
   [SHEET.HIDDEN]: ['メール', '種類', 'ID', '隠した日時'],
 
   [SHEET.AVAIL]: ['日付', '部員ID', '使える時間', 'メモ', '更新者', '更新日時'],
+
+  [SHEET.TEAMPLAN]: ['日付', 'テーマID', '予定', '更新者', '更新日時'],
   [SHEET.TASKTIME]: ['日付', '部員ID', 'タスクID', '時間', 'メモ', '更新日時'],
   [SHEET.TASKNOTIF]: ['知らせID', '日時', '宛先', '種類', 'タスクID', '本文', '差出人', '既読日時'],
 };
@@ -1508,24 +1519,8 @@ function getBootstrap() {
   const memberThemes = readBelongMap_(students, themes);
 
   const logRows = readLog_();
-  const logDates = new Set(logRows.map(r => r.date));
-  const days = readTable_(SHEET.DAYS)
-    .filter(d => d['日付'] instanceof Date && (d['活動'] === true || logDates.has(dkey_(d['日付']))))
-    .map(d => {
-      const v = Object.values(d); // 行事の列は見出しの名前（学校名など）によらず、位置（G列＝行事1）で読む
-      return {
-        date: dkey_(d['日付']),
-        wd: String(d['曜']),
-        holiday: d['休日'] === true,
-        active: d['活動'] === true,
-        plan: String(d['活動予定']),
-        time: String(d['時間']),
-        place: String(d['活動場所']),
-        event: String(v[6] || ''),
-        note: String(d['備考'] || ''),
-      };
-    })
-    .sort((a, b) => a.date < b.date ? -1 : 1);
+  const calendar = calendarDays_(); // 活動のない日も含めた全部の日（班の予定表）
+  const days = bootDays_(logRows, calendar);
 
   const names = {};
   allMembers.filter(m => m['区分'] !== '教員').forEach(m => { names[String(m['部員ID'])] = normalizeName(m['氏名']); });
@@ -1558,9 +1553,20 @@ function getBootstrap() {
     themes,
     memberThemes,
     days,
+    calendar,
+    teamPlans: teamPlansView_(),            // 班の予定（その日にすること）
+    scheduleTeams: myScheduleTeams_(me.email), // 班の予定表に並べる班（null＝まだ選んでいない）
+    scheduleWidths: myScheduleWidths_(me.email), // 班の予定表の列の幅
+    scheduleOrder: myScheduleOrder_(me.email),   // 班の予定表のチップの並び（null＝テーマの表示順）
+    eventNames: eventNames_(cfg),           // 行事の列の名前（行事1・行事2）
     today: dkey_(new Date()),
     attendOptions: ATTEND_OPTIONS,
   };
+}
+
+function bootDays_(logRows, calendar) {
+  const logDates = new Set((logRows || readLog_()).map(r => r.date));
+  return (calendar || calendarDays_()).filter(d => d.active || logDates.has(d.date));
 }
 
 function scheduleLink_(cfg) {
@@ -1620,6 +1626,7 @@ function getDay(dateKey) {
     notifs: cm.notifs,
     tasks: getTasks(),              // 30秒ごとの読み込みで、タスクと知らせも新しくする
     taskNotifs: taskNotifs_(me_().email),
+    teamPlans: teamPlansView_(),    // 班の予定もほかの人が書き換えるので一緒に新しくする
   };
 }
 
@@ -2151,6 +2158,337 @@ function hideMilestone(id, on) {
     lock.releaseLock();
   }
   return myHiddenMs_(me.email);
+}
+
+function calendarDays_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.DAYS);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return readTable_(SHEET.DAYS)
+    .filter(d => d['日付'] instanceof Date)
+    .map(d => {
+      const v = Object.values(d); // 行事の列は見出しの名前によらず、位置（G列＝行事1、H列＝行事2）で読む
+      return {
+        date: dkey_(d['日付']),
+        wd: String(d['曜']),
+        holiday: d['休日'] === true,
+        active: d['活動'] === true,
+        plan: String(d['活動予定']),
+        time: String(d['時間']),
+        place: String(d['活動場所']),
+        event: String(v[6] || ''),
+        event2: String(v[7] || ''),
+        note: String(d['備考'] || ''),
+      };
+    })
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+}
+
+function readTeamPlans_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TEAMPLAN);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues().map((r, i) => ({
+    row: i + 2, date: r[0] instanceof Date ? dkey_(r[0]) : '', themeId: String(r[1] || '').trim(), text: String(r[2] || ''),
+  })).filter(p => p.date && p.themeId);
+}
+
+function teamPlansView_() {
+  return readTeamPlans_().filter(p => p.text.trim()).map(p => ({ date: p.date, themeId: p.themeId, text: p.text }));
+}
+
+function saveTeamPlan(date, themeId, text) {
+  const me = me_();
+  if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
+  parseKey_(String(date));
+  themeId = String(themeId || '');
+  if (!themeId || themeId === MS_ALL || !listThemes_().some(t => t.id === themeId)) throw new Error('班が見つかりません。');
+  if (!canEditMilestone_(me, [themeId])) throw new Error('この班の予定は、この班の部員と先生だけが書けます。');
+  text = String(text == null ? '' : text).replace(/\r\n/g, '\n').trim().slice(0, 1000);
+  if (/^[=+\-@]/.test(text)) text = "'" + text;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    writeTeamPlan_(String(date), themeId, text, me.email);
+  } finally {
+    lock.releaseLock();
+  }
+  return teamPlansView_();
+}
+
+function writeTeamPlan_(date, themeId, text, email) {
+  const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TEAMPLAN, HEADERS[SHEET.TEAMPLAN]);
+  const hit = readTeamPlans_().find(p => p.date === date && p.themeId === themeId);
+  if (!text) {
+    if (hit) sh.deleteRow(hit.row);
+    return;
+  }
+  const row = hit ? hit.row : sh.getLastRow() + 1;
+  sh.getRange(row, 2, 1, 2).setNumberFormat('@');
+  sh.getRange(row, 1, 1, 5).setValues([[parseKey_(date), themeId, text, email, new Date()]]);
+  sh.getRange(row, 1).setNumberFormat('yyyy/mm/dd');
+  sh.getRange(row, 5).setNumberFormat('yyyy/mm/dd hh:mm');
+}
+
+function myPref_(email, kind) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.HIDDEN);
+  if (!sh || sh.getLastRow() < 2 || !email) return null;
+  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues()
+    .filter(r => String(r[0]).toLowerCase() === email && String(r[1]) === kind);
+  return rows.length ? String(rows[0][2]) : null;
+}
+
+function savePref_(kind, value) {
+  const me = me_();
+  if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.HIDDEN, HEADERS[SHEET.HIDDEN]);
+    const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues() : [];
+    const i = rows.findIndex(r => String(r[0]).toLowerCase() === me.email && String(r[1]) === kind);
+    const row = i >= 0 ? i + 2 : sh.getLastRow() + 1;
+    sh.getRange(row, 1, 1, 3).setNumberFormat('@');
+    sh.getRange(row, 1, 1, 4).setValues([[me.email, kind, value, new Date()]]);
+    sh.getRange(row, 4).setNumberFormat('yyyy/mm/dd hh:mm');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function myScheduleTeams_(email) {
+  const v = myPref_(email, '並べる班');
+  return v == null ? null : v.split(',').filter(Boolean);
+}
+
+function saveScheduleTeams(ids) {
+  const known = new Set(listThemes_().map(t => t.id));
+  const list = (Array.isArray(ids) ? ids : []).map(String).filter(id => known.has(id)).slice(0, 30);
+  savePref_('並べる班', list.join(','));
+  return list;
+}
+
+function myScheduleOrder_(email) {
+  const v = myPref_(email, '班の並び');
+  return v == null ? null : v.split(',').filter(Boolean);
+}
+
+function saveScheduleOrder(ids) {
+  const known = new Set(listThemes_().map(t => t.id));
+  const list = (Array.isArray(ids) ? ids : []).map(String).filter(id => known.has(id)).slice(0, 200);
+  savePref_('班の並び', list.join(','));
+  return list;
+}
+
+function myScheduleWidths_(email) {
+  try { return JSON.parse(myPref_(email, '列の幅') || '{}'); } catch (e) { return {}; }
+}
+
+function saveScheduleWidths(widths) {
+  const out = {};
+  Object.keys(widths || {}).slice(0, 40).forEach(k => {
+    const w = Math.round(Number(widths[k]));
+    if (/^[\w-]{1,40}$/.test(k) && w >= 40 && w <= 1200) out[k] = w;
+  });
+  savePref_('列の幅', JSON.stringify(out));
+  return out;
+}
+
+function openAnnualSheet_(cfg) {
+  const id = String(cfg['予定表ID'] || '').trim();
+  if (!id) throw new Error('活動予定表（年間予定）がまだつながっていません。ハコ日誌DB のメニュー「初期設定」で、活動予定表を作るか、今あるものをつないでください。');
+  const ss = SpreadsheetApp.openById(id);
+  const name = String(cfg['予定シート名'] || '年間予定');
+  const sh = ss.getSheetByName(name);
+  if (!sh) throw new Error(`活動予定表に「${name}」シートがありません。`);
+  return sh;
+}
+
+function annualRowOf_(sh, key, nendo) {
+  if (sh.getLastRow() < 2) return 0;
+  const tz = sh.getParent().getSpreadsheetTimeZone();
+  const vals = sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues();
+  for (let i = 0; i < vals.length; i++) {
+    const a = vals[i][0];
+    let k = '';
+    if (a instanceof Date) k = Utilities.formatDate(a, tz, 'yyyy-MM-dd');
+    else { const d = makeDate_(nendo, Number(a), Number(vals[i][1])); if (d) k = dkey_(d); }
+    if (k === key) return i + 2;
+  }
+  return 0;
+}
+
+function saveAnnualDay(p) {
+  const me = me_();
+  if (!me.isTeacher) throw new Error('活動日と行事は、先生だけが直せます。');
+  const key = String(p && p.date || '');
+  parseKey_(key);
+  const clean = v => { let t = String(v == null ? '' : v).replace(/\r\n/g, '\n').trim().slice(0, 200); if (/^[=+\-@]/.test(t)) t = "'" + t; return t; };
+  const cfg = getConfig();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = openAnnualSheet_(cfg);
+    const row = annualRowOf_(sh, key, Number(cfg['年度']));
+    if (!row) throw new Error('年間予定にこの日の行が見つかりません（年度の範囲を確かめてください）。');
+    sh.getRange(row, 4, 1, 6).setValues([[clean(p.event), clean(p.event2), clean(p.plan), clean(p.time), clean(p.place), clean(p.note)]]);
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+  const msg = syncActivityDays(true);
+  return { calendar: calendarDays_(), days: bootDays_(), message: msg };
+}
+
+const TEAM_COL_FIRST = 10; // 年間予定の J列から先が班の列
+
+function normTheme_(s) {
+  return String(s || '').replace(/[\s　]/g, '').replace(/班$/, '');
+}
+
+function guessTheme_(name, themes) {
+  const n = normTheme_(name);
+  if (!n) return '';
+  const hit = themes.find(t => normTheme_(t.name) === n) ||
+    themes.find(t => normTheme_(t.name).startsWith(n) || n.startsWith(normTheme_(t.name))) ||
+    (n.length >= 2 ? themes.find(t => normTheme_(t.name).includes(n) || n.includes(normTheme_(t.name))) : null);
+  return hit ? hit.id : '';
+}
+
+function previewScheduleImport() {
+  const me = me_();
+  if (!me.isTeacher) throw new Error('取り込みは先生だけができます。');
+  const cfg = getConfig();
+  const themes = listThemes_();
+  const sh = openAnnualSheet_(cfg);
+  const cols = [];
+  const lastCol = sh.getLastColumn();
+  if (lastCol >= TEAM_COL_FIRST && sh.getLastRow() > 1) {
+    const keys = annualDateKeys_(sh, cfg);
+    const head = sh.getRange(1, TEAM_COL_FIRST, 1, lastCol - TEAM_COL_FIRST + 1).getDisplayValues()[0];
+    const body = sh.getRange(2, TEAM_COL_FIRST, sh.getLastRow() - 1, lastCol - TEAM_COL_FIRST + 1).getDisplayValues();
+    head.forEach((h, j) => {
+
+      const items = [];
+      body.forEach((r, i) => { const t = String(r[j]).trim(); if (t && keys[i]) items.push({ date: keys[i], text: t.slice(0, 80) }); });
+      if (!String(h).trim() && !items.length) return;
+      cols.push({ col: TEAM_COL_FIRST + j, header: String(h).trim(), items, themeId: guessTheme_(h, themes) });
+    });
+  }
+  const split = splitDayPlans_(themes);
+  return {
+    cols,
+    themes: themes.map(t => ({ id: t.id, name: t.name })),
+    dayPlans: split.moves.map(m => ({ date: m.date, themeId: m.themeId, text: m.text.slice(0, 80) })),
+  };
+}
+
+function annualDateKeys_(sh, cfg) {
+  const n = sh.getLastRow() - 1;
+  if (n < 1) return [];
+  const nendo = Number(cfg['年度']);
+  const tz = sh.getParent().getSpreadsheetTimeZone();
+  return sh.getRange(2, 1, n, 2).getValues().map(r => {
+    const a = r[0];
+    if (a instanceof Date) return Utilities.formatDate(a, tz, 'yyyy-MM-dd');
+    const d = makeDate_(nendo, Number(a), Number(r[1]));
+    return d ? dkey_(d) : '';
+  });
+}
+
+function splitDayPlans_(themes) {
+  const moves = [], keep = new Map();
+  readDayPlans_().forEach((v, date) => {
+    const rest = [];
+    String(v.text || '').split(/\n/).forEach(line => {
+      const m = line.match(/^\s*[・\-]?\s*([^：:]{1,20})[：:]\s*(.+)$/);
+      const tid = m ? guessTheme_(m[1], themes) : '';
+      if (tid) moves.push({ date, themeId: tid, text: m[2].trim() });
+      else rest.push(line);
+    });
+    keep.set(date, { row: v.row, text: rest.join('\n').trim(), changed: rest.length !== String(v.text || '').split(/\n/).length });
+  });
+  return { moves, keep };
+}
+
+function importSchedule(p) {
+  const me = me_();
+  if (!me.isTeacher) throw new Error('取り込みは先生だけができます。');
+  const cfg = getConfig();
+  const themes = listThemes_();
+  const known = new Set(themes.map(t => t.id));
+  const ms = readMilestones_();
+  const add = new Map(); // 'date|themeId' -> [文]
+
+  const from = p && /^\d{4}-\d{2}-\d{2}$/.test(p.from || '') ? p.from : '';
+  const to = p && /^\d{4}-\d{2}-\d{2}$/.test(p.to || '') ? p.to : '';
+  const inRange = d => (!from || d >= from) && (!to || d <= to);
+  const push = (date, tid, text) => {
+    text = String(text || '').trim();
+    if (!text || !inRange(date)) return false;
+    if (ms.some(m => m.due === date && (m.themeIds.includes(tid)) && m.title.trim() === text)) return;
+    const k = date + '|' + tid;
+    if (!add.has(k)) add.set(k, []);
+    if (!add.get(k).includes(text)) add.get(k).push(text);
+    return true;
+  };
+  let fromCols = 0, fromPlans = 0;
+  const map = (p && p.map) || {};
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const cols = Object.keys(map).filter(c => known.has(String(map[c])));
+    if (cols.length) {
+      const sh = openAnnualSheet_(cfg);
+      const n = sh.getLastRow() - 1;
+      if (n > 0) {
+        const keys = annualDateKeys_(sh, cfg);
+        cols.forEach(c => {
+          const vals = sh.getRange(2, Number(c), n, 1).getDisplayValues();
+          vals.forEach((r, i) => {
+            if (!String(r[0]).trim() || !keys[i]) return;
+            if (push(keys[i], String(map[c]), r[0])) fromCols++;
+          });
+        });
+      }
+    }
+    if (p && p.splitDayPlans) {
+      const split = splitDayPlans_(themes);
+      split.moves.forEach(m => { if (push(m.date, m.themeId, m.text)) fromPlans++; });
+      const psh = SpreadsheetApp.getActive().getSheetByName(SHEET.PLAN);
+      split.keep.forEach((v, date) => {
+        if (v.changed && psh && inRange(date)) psh.getRange(v.row, 2).setNumberFormat('@').setValue(v.text);
+      });
+    }
+
+    const cur = new Map(readTeamPlans_().map(x => [x.date + '|' + x.themeId, x.text]));
+    const stamp = new Set();
+    add.forEach((texts, k) => {
+      const old = cur.get(k) || '';
+      const extra = texts.filter(t => !old.includes(t));
+      if (!extra.length) return;
+      cur.set(k, (old ? old + '\n' : '') + extra.join('\n'));
+      stamp.add(k);
+    });
+    const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TEAMPLAN, HEADERS[SHEET.TEAMPLAN]);
+    const old = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues() : [];
+    const meta = new Map(old.filter(r => r[0] instanceof Date).map(r => [dkey_(r[0]) + '|' + String(r[1]), [r[3], r[4]]]));
+    const nowAt = new Date();
+    const rows = Array.from(cur.entries()).filter(([, t]) => String(t).trim()).sort((a, b) => (a[0] < b[0] ? -1 : 1))
+      .map(([k, t]) => {
+        const [d, tid] = k.split('|');
+        const m = stamp.has(k) ? [me.email, nowAt] : (meta.get(k) || ['', '']);
+        return [parseKey_(d), tid, t, m[0], m[1]];
+      });
+    if (old.length) sh.getRange(2, 1, old.length, 5).clearContent();
+    if (rows.length) {
+      sh.getRange(2, 2, rows.length, 2).setNumberFormat('@');
+      sh.getRange(2, 1, rows.length, 5).setValues(rows);
+      sh.getRange(2, 1, rows.length, 1).setNumberFormat('yyyy/mm/dd');
+      sh.getRange(2, 5, rows.length, 1).setNumberFormat('yyyy/mm/dd hh:mm');
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return { teamPlans: teamPlansView_(), fromCols, fromPlans };
 }
 
 const THEME_COLS = 8; // テーマID・テーマ名・状態・表示順・色・開始日・終了日・メモ
@@ -2943,7 +3281,7 @@ function saveAppSettings(s) {
 }
 
   if (!__loadState()) __seed();
-  const __api = { getBootstrap: getBootstrap, saveAppSettings: saveAppSettings, getDay: getDay, saveField: saveField, saveDayPlan: saveDayPlan, addComment: addComment, markReadMany: markReadMany, editComment: editComment, deleteComment: deleteComment, saveMemberThemes: saveMemberThemes, getHistory: getHistory, recheckSafety: recheckSafety, saveTheme: saveTheme, hideMilestone: hideMilestone, setMilestoneState: setMilestoneState, saveMilestone: saveMilestone, deleteMilestone: deleteMilestone, getTimeline: getTimeline, addTaskTime: addTaskTime, setTaskRemaining: setTaskRemaining, setTaskState: setTaskState, setTaskStuck: setTaskStuck, respondTask: respondTask, wantTask: wantTask, saveAvail: saveAvail, aiJournal: aiJournal, addTaskDrafts: addTaskDrafts, saveTask: saveTask, deleteTask: deleteTask, getTaskHistory: getTaskHistory, markTaskNotifsRead: markTaskNotifsRead };
+  const __api = { getBootstrap: getBootstrap, saveAppSettings: saveAppSettings, getDay: getDay, saveField: saveField, saveDayPlan: saveDayPlan, addComment: addComment, markReadMany: markReadMany, editComment: editComment, deleteComment: deleteComment, saveMemberThemes: saveMemberThemes, getHistory: getHistory, getTimeline: getTimeline, recheckSafety: recheckSafety, saveTheme: saveTheme, hideMilestone: hideMilestone, setMilestoneState: setMilestoneState, saveMilestone: saveMilestone, deleteMilestone: deleteMilestone, addTaskTime: addTaskTime, setTaskRemaining: setTaskRemaining, setTaskState: setTaskState, setTaskStuck: setTaskStuck, respondTask: respondTask, wantTask: wantTask, saveScheduleTeams: saveScheduleTeams, saveScheduleOrder: saveScheduleOrder, saveScheduleWidths: saveScheduleWidths, saveTeamPlan: saveTeamPlan, saveAnnualDay: saveAnnualDay, previewScheduleImport: previewScheduleImport, importSchedule: importSchedule, saveAvail: saveAvail, aiJournal: aiJournal, addTaskDrafts: addTaskDrafts, saveTask: saveTask, deleteTask: deleteTask, getTaskHistory: getTaskHistory, markTaskNotifsRead: markTaskNotifsRead };
 
   // google.script.run の代わり（本物と同じく、やり取りするデータはコピーして渡す）
   const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -3462,6 +3800,75 @@ function saveAppSettings(s) {
   .al-task { font-weight: 600; cursor: pointer; color: var(--accent); }
   .al-ask { color: var(--muted); margin-top: 2px; }
   .al-inline { font-size: 12px; color: #b42318; font-weight: 600; margin: 2px 0; }
+  .sch-bar { flex-wrap: wrap; gap: 6px 10px; }
+  .sch-title { font-size: 16px; }
+  .sch-teams { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; }
+  .sch-chip { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 3px 10px; font-size: 13px; cursor: pointer; color: var(--muted); }
+  .sch-chip[draggable="true"] { cursor: grab; }
+  .sch-chip.drop { outline: 2px dashed #1a5fd0; outline-offset: 2px; }
+  .sch-chip.on { border-color: var(--gc); color: var(--ink); box-shadow: inset 3px 0 0 var(--gc); font-weight: 600; }
+  .sch-wrap { overflow: auto; max-height: 75vh; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  .sch-table { border-collapse: separate; border-spacing: 0; font-size: 13px; table-layout: fixed; }
+  .sch-table td { overflow-wrap: anywhere; }
+  .sch-table th, .sch-table td { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 5px 7px; vertical-align: top; text-align: left; }
+  .sch-table thead th { position: sticky; top: 0; z-index: 2; background: #f6f7f9; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 10px; }
+  .sch-table .sch-th { border-top: 3px solid var(--gc); }
+  .sch-th .sch-grip { cursor: grab; color: var(--muted); margin-right: 4px; user-select: none; }
+  .sch-th .sch-mv { float: right; margin-left: 4px; }
+  .sch-th .sch-mv button { border: 0; background: none; color: var(--muted); font-size: 11px; padding: 0 2px; cursor: pointer; }
+  .sch-th .sch-mv button:disabled { opacity: .25; cursor: default; }
+  .sch-th .sch-mv button:not(:disabled):hover { color: var(--ink); }
+  .sch-table th.drop { box-shadow: inset 3px 0 0 #1a5fd0; background: #e8f0fe; }
+  body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-select: none !important; }
+  .sch-rz { position: absolute; top: 0; right: -1px; width: 12px; height: 100%; cursor: col-resize; touch-action: none; z-index: 4; }
+  .sch-rz:hover, .sch-rz.on { background: rgba(26, 95, 208, .35); }
+  .sch-tip { margin: 6px 0 0; }
+  .sch-table td.sch-d, .sch-table th.sch-d { position: sticky; left: 0; z-index: 1; background: #fff; white-space: nowrap; }
+  .sch-table thead th.sch-d { z-index: 3; background: #f6f7f9; }
+  .sch-wd { margin-left: 3px; color: var(--muted); }
+  .sch-today { color: #b42318; font-size: 11px; font-weight: 700; }
+  .sch-table tr.today td { border-top: 2px solid #d92d20; }
+  .sch-table tr.hol td.sch-l, .sch-table tr.hol td.sch-d { background: #eef4fd; }
+  .sch-table tr.off td { color: var(--muted); }
+  .sch-l.can, .sch-c { cursor: pointer; }
+  .sch-l.can:hover, .sch-c:hover { background: #f5f9ff; }
+  .sch-ms { background: #fdf1d2; color: #8a5a00; border-radius: 4px; padding: 1px 5px; margin-bottom: 3px; font-size: 12px; }
+  .sch-ms.done { background: #eef0f2; color: var(--muted); text-decoration: line-through; }
+  .sch-plan { white-space: pre-wrap; line-height: 1.5; }
+  .sch-tk { color: var(--muted); font-size: 12px; }
+  .bg-chip { position: fixed; right: 14px; bottom: 14px; z-index: 50; background: #1a5fd0; color: #fff; border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 600; box-shadow: 0 2px 8px rgba(0,0,0,.2); opacity: 0; transform: translateY(8px); transition: opacity .2s, transform .2s; pointer-events: none; }
+  .bg-chip.show { opacity: .92; transform: none; }
+  @media print { .bg-chip { display: none; } }
+  .sch-saving { color: #1a5fd0; font-size: 11px; font-weight: 600; animation: sch-blink 1.2s ease-in-out infinite; }
+  @keyframes sch-blink { 50% { opacity: .35; } }
+  .sch-table td.saving { background: #f3f7ff; }
+  .tp-strip { display: flex; gap: 10px; align-items: flex-start; padding: 6px 12px; background: #f7f8fa; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .tp-strip .tp-l { font-size: 12px; color: var(--muted); white-space: nowrap; padding-top: 2px; }
+  .tp-strip .tp-t { flex: 1; white-space: pre-wrap; }
+  .tp-strip.empty .tp-t { color: var(--muted); }
+  .tp-mslist { display: grid; gap: 4px; margin-top: 4px; }
+  .tp-ms { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .ad-grid { grid-template-columns: 1fr 1fr; }
+  .im-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 10px; }
+  .im-table th, .im-table td { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; }
+  .im-split { display: block; margin: 6px 0; }
+  .im-range { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin: 4px 0; }
+  .im-range select { width: auto; min-width: 0; }
+  .im-table tr.im-sub td { border-bottom: 1px solid var(--line); padding-top: 0; }
+  .im-table tr:has(+ tr.im-sub) td { border-bottom: 0; }
+  .im-details summary { cursor: pointer; color: #1a5fd0; font-size: 12px; }
+  .im-details ul { margin: 4px 0 6px; padding-left: 18px; max-height: 220px; overflow: auto; font-size: 12px; }
+  .im-details li { margin: 2px 0; }
+  .im-date { display: inline-block; min-width: 72px; color: var(--muted); }
+  .sch-print-h { display: none; }
+  @media print {
+    body.print-sched .sch-print-h { display: block; font-size: 16px; margin: 0 0 6px; }
+    body.print-sched .topbar, body.print-sched .toolbar, body.print-sched .sch-teams, body.print-sched #msWrap, body.print-sched .toast { display: none !important; }
+    body.print-sched .sch-wrap { max-height: none; overflow: visible; border: 0; }
+    body.print-sched .sch-table { font-size: 10px; width: 100% !important; }
+    body.print-sched .sch-mv, body.print-sched .sch-grip, body.print-sched .sch-rz, body.print-sched .sch-tip { display: none !important; }
+    body.print-sched .sch-table thead th, body.print-sched .sch-table td.sch-d { position: static; }
+  }
   .tk-more { font-size: 13px; justify-self: start; padding: 2px 4px; }
   .notif.read { opacity: .65; }
   .notif-h { font-size: 14px; margin: 10px 0 0; }
@@ -3579,6 +3986,15 @@ function saveAppSettings(s) {
     <section id="view-plan" class="view" hidden>
       <div class="toolbar">
         <button class="ghost" id="backToDay" hidden>← 日ごとに戻る</button>
+        <span class="seg" id="planModes" role="group" aria-label="表示の切り替え"><button type="button" data-v="grid">班の予定表</button><button type="button" data-v="ms">締切・目標の一覧</button></span>
+      </div>
+      <div id="schedWrap">
+        <div class="toolbar sch-bar" id="schBar"></div>
+        <div class="sch-teams" id="schTeams"></div>
+        <div id="schGrid"></div>
+      </div>
+      <div id="msWrap" hidden>
+      <div class="toolbar">
         <button class="primary" id="msAdd" hidden>＋ 締切・目標を追加</button>
         <label class="hint"><input type="checkbox" id="msShowDone"> 完了・中止も表示</label>
         <span class="spacer"></span>
@@ -3592,6 +4008,7 @@ function saveAppSettings(s) {
         <select id="tlYear" aria-label="年度"></select>
       </div>
       <div id="timeline"></div>
+      </div>
     </section>
 
     <!-- 個人 -->
@@ -3737,6 +4154,46 @@ function saveAppSettings(s) {
     </form>
   </dialog>
 
+  <!-- 班の予定（その日・その班） -->
+  <dialog id="tpDialog" aria-labelledby="tpTitle">
+    <form id="tpForm">
+      <h2 id="tpTitle">班の予定</h2>
+      <label class="field">この日の班の予定<textarea id="tpText" rows="4" maxlength="1000" placeholder="例：実験2.2 のグラフを作る"></textarea></label>
+      <p class="hint" id="tpHint"></p>
+      <div class="field">この日の締切・目標<div id="tpMs" class="tp-mslist"></div></div>
+      <p class="field-err" id="tpErr"></p>
+      <div class="dialog-actions"><button type="button" class="ghost" id="tpCancel">保存せずに閉じる</button><button type="submit" class="primary" id="tpSave">保存</button></div>
+    </form>
+  </dialog>
+
+  <!-- 先生だけ：年間予定のその日の行 -->
+  <dialog id="adDialog" aria-labelledby="adTitle">
+    <form id="adForm">
+      <h2 id="adTitle">活動と行事</h2>
+      <p class="hint">年間予定のシートのこの日の行を書き換え、すぐ活動日に反映します（先生だけ）。</p>
+      <div class="tm-grid ad-grid">
+        <label class="field"><span id="adEvL">行事1</span><input type="text" id="adEv" maxlength="200"></label>
+        <label class="field"><span id="adEv2L">行事2</span><input type="text" id="adEv2" maxlength="200"></label>
+        <label class="field">活動予定<select id="adPlan"></select></label>
+        <label class="field">時間<input type="text" id="adTime" maxlength="60" placeholder="例：8:30〜11:30"></label>
+        <label class="field">活動場所<input type="text" id="adPlace" maxlength="60"></label>
+        <label class="field">備考<input type="text" id="adNote" maxlength="200"></label>
+      </div>
+      <p class="field-err" id="adErr"></p>
+      <div class="dialog-actions"><button type="button" class="ghost" id="adCancel">保存せずに閉じる</button><button type="submit" class="primary" id="adSave">年間予定に保存</button></div>
+    </form>
+  </dialog>
+
+  <!-- 先生だけ：取り込み -->
+  <dialog id="imDialog" class="wide" aria-labelledby="imTitle">
+    <div>
+      <h2 id="imTitle">📥 班の予定に取り込む</h2>
+      <div id="imBody"></div>
+      <p class="field-err" id="imErr"></p>
+      <div class="dialog-actions"><button type="button" class="ghost" id="imCancel">閉じる</button><button type="button" class="primary" id="imRun" hidden>取り込む</button></div>
+    </div>
+  </dialog>
+
   <!-- 🤖 AI に相談 -->
   <dialog id="aiDialog" class="wide" aria-labelledby="aiTitle">
     <div>
@@ -3789,6 +4246,42 @@ function saveAppSettings(s) {
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.4.0",
+      "date": "2026-12-02",
+      "items": [
+        {
+          "text": "予定タブに「班の予定表」を足しました。左に日付・活動・行事、右に選んだ班の締切・目標と「その日の班の予定」、その日が期限のタスクを並べます。月ごとと1年間を続けての表示を切り替えられ、活動のない日も出せます。月ごとの表は印刷できます（PDF にもできます）"
+        },
+        {
+          "text": "班の予定表の「並べる班」は押して選べます。チップはつかんで左右に動かして並べ替えられ、チップの並びが列の順番になります（✓ を外してまた付けても同じ場所に戻ります）。列の見出しの ⠿ や ◀ ▶ でも動かせます。列の幅は、見出しの右の端をつかんで変えられます。選んだ班・並び・幅は人ごとに残り、別の端末でも同じになります"
+        },
+        {
+          "text": "班のセルを押すと、その日・その班の予定（その日にすること）を書けます。日ごとの画面の、班の見出しの下にも出ます。書けるのはその班の部員と先生です。日ごとの画面の「全体の予定」は、部全体のことを書く欄になりました"
+        },
+        {
+          "text": "保存を待たずに、すぐ画面に出すようにしました：タスクの ＋0.5h・残り・始める・完了・🆘・引き受ける・やってみたい、締切・目標の完了と隠す、コメントの送信・直す・削除、班の予定、タスク・締切・目標・都合・所属テーマの保存と削除。保存しているあいだは右下に「保存中…」が出ます。保存できなかったときは元に戻して知らせます"
+        },
+        {
+          "text": "日ごとの画面で、前後の活動日を先に読んでおき、◀ ▶ ですぐ出すようにしました。次の日・前の日を読み終えたら、2日先・2日前…と1週間先・1週間前まで、1日ずつ順に読んでおきます。一度見た日、個人・テーマの記録、締切・目標のタイムライン、タスクの履歴も、しばらく覚えておいてすぐ出します（古いときは後ろで読み直します）"
+        },
+        {
+          "text": "画面の右上の「✕ 保存せずに閉じる」をやめ、下の「保存せずに閉じる」「閉じる」だけにしました（同じボタンが2つ並んでいたため）。下のボタンは、長い画面でもスクロールしても見えます"
+        },
+        {
+          "text": "先生は、班の予定表の左の列（日付・活動・行事）を押すと、その日の行事1・行事2・活動予定・時間・活動場所・備考を直せます。活動予定表の「年間予定」シートに保存し、すぐ活動日に反映します（活動予定は ○ 午前・△ 午後・◎ 一日・× なし・空欄から選びます。色や罫線は変えません）",
+          "teacher": true
+        },
+        {
+          "text": "「📥 取り込み」で、年間予定のシートの J列から先に班ごとの予定を書いていた場合は、その列を班の予定に移せます。日ごとの「全体の予定」に「班名：…」の形で書いていた行も、班の予定に分けられます。取り込む前に、取り込む月を選び、列と班の結びつけ・月ごとの日数・中身（日付つき）を画面で確かめられます",
+          "teacher": true
+        },
+        {
+          "text": "新しいシート「班の予定」は、初めて書いたときに自動で作られます。並べる班と列の幅は「非表示」シートに人ごとに残ります",
+          "teacher": true
+        }
+      ]
+    },
     {
       "v": "1.3.0",
       "date": "2026-11-30",
@@ -3968,6 +4461,23 @@ function saveAppSettings(s) {
     toast._t = setTimeout(() => t.classList.remove('show', 'act'), label ? 6000 : 2600);
   }
 
+  function bgStart() { S.bg = (S.bg || 0) + 1; bgChip(); }
+  function bgEnd() { S.bg = Math.max(0, (S.bg || 0) - 1); bgChip(); }
+  function bgChip() {
+    let c = $('bgChip');
+    if (!c) { c = el('div', { id: 'bgChip', class: 'bg-chip', role: 'status' }); document.body.append(c); }
+    c.textContent = S.bg > 1 ? `保存中…（${S.bg}件）` : '保存中…';
+    c.classList.toggle('show', S.bg > 0);
+  }
+
+  function bgRun(p) { bgStart(); return p.finally(bgEnd); }
+
+  function bgFail(err, dlg, errBox, what) {
+    const msg = String((err && err.message) || err);
+    if (dlg && !document.querySelector('dialog[open]')) { dlg.showModal(); if (errBox) $(errBox).textContent = msg; toast(`${what}を保存できませんでした。もう一度「保存」を押してください`); }
+    else toast(`${what}を保存できませんでした：${msg}`);
+  }
+
   function setStatus(text, cls) {
     const s = $('saveStatus');
     s.textContent = text;
@@ -4035,13 +4545,14 @@ function saveAppSettings(s) {
     $('asForm').addEventListener('submit', e => { e.preventDefault(); saveAppSettingsForm(); });
 
     document.querySelectorAll('dialog').forEach(d => {
+      if ([...d.querySelectorAll('.dialog-actions button')].some(b => /閉じる|やめる/.test(b.textContent))) return;
 
       const save = d.id !== 'tmDialog' && !!d.querySelector('button[type=submit]');
       const label = save ? '保存せずに閉じる' : '閉じる';
       d.prepend(el('button', { type: 'button', class: 'dlg-x', title: label, onclick: () => d.close() }, '✕ ' + label));
     });
     window.addEventListener('beforeunload', e => {
-      if (S.dirty.size || S.saving || S.planDirty != null) { e.preventDefault(); e.returnValue = ''; }
+      if (S.dirty.size || S.saving || S.planDirty != null || S.bg) { e.preventDefault(); e.returnValue = ''; }
     });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshDay(); });
 
@@ -4056,6 +4567,7 @@ function saveAppSettings(s) {
       initPlanView();
       S.taskNotifs = boot.taskNotifs || [];
       initTaskView();
+      initSchedule();
       updateBell();
       $('editThemes').hidden = !(boot.me.memberId || boot.me.isTeacher);
       $('bell').hidden = !canComment();
@@ -4065,6 +4577,7 @@ function saveAppSettings(s) {
       checkNewVersion();
       routeFromUrl(); // URLで行き先が指定されていればそこへ、なければ今日
       setInterval(refreshDay, POLL_MS);
+      prefetchViews();
     }).catch(err => {
       $('dayTitle').textContent = '読み込めませんでした';
       $('dayBody').replaceChildren(el('div', { class: 'empty-box' }, String(err.message || err)));
@@ -4191,7 +4704,7 @@ function saveAppSettings(s) {
     $('histCount').textContent = '';
     if (v === 'member') loadMemberHistory();
     if (v === 'theme') loadThemeHistory();
-    if (v === 'plan') { renderMilestones(); loadTimeline(); }
+    if (v === 'plan') renderPlanView();
     if (v === 'task') renderTasks();
     if (v === 'day') { refreshDay(); if (S.day) renderDay(); }
   }
@@ -4219,6 +4732,64 @@ function saveAppSettings(s) {
     openDay(idx);
   }
 
+  const DAY_FRESH_MS = 60 * 1000; // これより新しければ読み直さない
+  const DAY_CACHE_MAX = 30;
+  const PREFETCH_STEPS = 7;              // 前後それぞれ、何日先（活動日）まで先読みするか
+  const PREFETCH_FRESH_MS = 3 * 60 * 1000; // 先読みでは、これより新しく読んだ日は読み直さない
+  const DAY_CACHE = new Map();    // 日付 → { day, at }
+  const DAY_LOADING = new Map();  // 日付 → 読み込み中の Promise（同じ日を2回読まない）
+
+  function fetchDay(key) {
+    if (DAY_LOADING.has(key)) return DAY_LOADING.get(key);
+    const p = run('getDay', key).then(day => {
+      DAY_LOADING.delete(key);
+      DAY_CACHE.delete(key);
+      DAY_CACHE.set(key, { day, at: Date.now() });
+      while (DAY_CACHE.size > DAY_CACHE_MAX) DAY_CACHE.delete(DAY_CACHE.keys().next().value);
+      return day;
+    }, err => { DAY_LOADING.delete(key); throw err; });
+    DAY_LOADING.set(key, p);
+    return p;
+  }
+
+  function prefetchAround() {
+    clearTimeout(S.pfTimer);
+    const gen = S.pfGen = (S.pfGen || 0) + 1;
+    const center = S.dayIdx;
+    const order = [];
+    for (let n = 1; n <= PREFETCH_STEPS; n++) order.push(center + n, center - n);
+    const idle = fn => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 3000 }) : setTimeout(fn, 0));
+    const next = () => {
+      if (gen !== S.pfGen) return; // 別の日に移った
+      if (document.hidden || S.saving) { S.pfTimer = setTimeout(() => idle(next), 3000); return; } // 見ていない・保存中は待つ
+      while (order.length) {
+        const d = S.boot.days[order.shift()];
+        if (!d) continue;
+        const c = DAY_CACHE.get(d.date);
+        if (c && Date.now() - c.at < PREFETCH_FRESH_MS) continue;
+        fetchDay(d.date).catch(() => { /* 開いたときに読めばよい */ })
+          .then(() => { if (gen === S.pfGen) S.pfTimer = setTimeout(() => idle(next), 300); });
+        return;
+      }
+    };
+    S.pfTimer = setTimeout(() => idle(next), 800);
+  }
+
+  function dropDayCache(date) {
+    if (date !== S.dateKey) DAY_CACHE.delete(date);
+  }
+
+  function takeDay(key, day, full) {
+    S.day = day;
+    if (full) {
+      if (!S.tkPend) setTasks(day.tasks);
+      S.taskNotifs = day.taskNotifs || S.taskNotifs;
+      if (day.teamPlans) setTeamPlans(day.teamPlans);
+      setNotifs(day.notifs);
+    }
+    ingestComments(day.comments, k => k.startsWith(key + '|'));
+  }
+
   function openDay(idx) {
     flushAll();
     S.dayIdx = idx;
@@ -4230,17 +4801,24 @@ function saveAppSettings(s) {
     $('prevDay').disabled = idx <= 0;
     $('nextDay').disabled = idx >= S.boot.days.length - 1;
     renderDayHeader(d);
-    $('dayBody').replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
     const key = d.date;
-    run('getDay', key).then(day => {
-      if (S.dateKey !== key) return; // 途中で別の日に移動した
-      S.day = day;
-      setTasks(day.tasks);
-      S.taskNotifs = day.taskNotifs || S.taskNotifs;
-      ingestComments(day.comments, k => k.startsWith(key + '|'));
-      setNotifs(day.notifs);
+    const c = DAY_CACHE.get(key);
+    if (c) {
+
+      takeDay(key, c.day, false);
       renderDay();
       focusTarget();
+      if (Date.now() - c.at >= DAY_FRESH_MS) refreshDay(true);
+      prefetchAround();
+      return;
+    }
+    $('dayBody').replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
+    fetchDay(key).then(day => {
+      if (S.dateKey !== key) return; // 途中で別の日に移動した
+      takeDay(key, day, true);
+      renderDay();
+      focusTarget();
+      prefetchAround();
     }).catch(showError);
   }
 
@@ -4357,6 +4935,7 @@ function saveAppSettings(s) {
           el('span', { class: 'count' }, `${new Set(list.map(x => x.m.id)).size}人`),
           t && t.state && t.state !== '進行中' ? el('span', { class: 'tag' }, t.state) : null,
           t && nextMilestone(t.id, S.dateKey) ? msPill(nextMilestone(t.id, S.dateKey), S.dateKey, true) : null),
+        t ? teamPlanStrip(gid) : null,
         el('div', { class: 'cols' }, el('div', {}, '部員', canComment() ? el('span', { class: 'hint-sm' }, '（欄を右クリックでコメント）') : null),
           ...FIELDS.map(f => el('div', {}, f.label))),
         ...list.map(x => renderRow(x.m, x.slot))));
@@ -4564,6 +5143,7 @@ function saveAppSettings(s) {
         if (wrote !== slot) { S.pendingExtras.delete(mid + '|' + slot); renderDay(); }
         else if (rerender) renderDay();
       }
+      dropDayCache(date);
       if (!S.saving && !S.dirty.size) setStatus('保存しました ✓', 'ok');
     }).catch(err => {
       S.saving--;
@@ -4577,13 +5157,10 @@ function saveAppSettings(s) {
   function refreshDay() {
     if (S.view !== 'day' || document.hidden || !S.day || S.saving) return;
     const key = S.dateKey;
-    run('getDay', key).then(day => {
-      if (S.dateKey !== key || S.saving) return;
-      S.day = day;
-      setTasks(day.tasks);
-      S.taskNotifs = day.taskNotifs || S.taskNotifs;
-      ingestComments(day.comments, k => k.startsWith(key + '|'));
-      setNotifs(day.notifs);
+    DAY_CACHE.delete(key);
+    fetchDay(key).then(day => {
+      if (S.dateKey !== key || S.saving || !S.day) return;
+      takeDay(key, day, true);
       const box = $('myTasks');
       if (box) box.replaceWith(renderMyTasks()); // 入力中でも、タスクの箱だけは新しくする
       const focused = document.activeElement && $('dayBody').contains(document.activeElement);
@@ -4598,10 +5175,10 @@ function saveAppSettings(s) {
     S.planShown = text;
     if (!me.isTeacher && !me.memberId) {
       if (!text.trim()) return null;
-      return el('section', { class: 'dayplan' }, el('h2', {}, '全体の予定'),
+      return el('section', { class: 'dayplan' }, el('h2', {}, '全体の予定（部全体のこと）'),
         el('div', { class: 'txt', id: 'dayPlanText' }, text));
     }
-    const ta = el('textarea', { id: 'dayPlanText', value: text, placeholder: 'この日の全体の予定（班ごとの予定など）',
+    const ta = el('textarea', { id: 'dayPlanText', value: text, placeholder: 'この日の部全体の予定（班ごとの予定は、班の見出しの下の「この日の班の予定」に書きます）',
                                 'aria-label': '全体の予定' });
     ta.addEventListener('input', () => {
       autoGrow(ta);
@@ -4613,7 +5190,7 @@ function saveAppSettings(s) {
     });
     ta.addEventListener('blur', flushPlan);
     requestAnimationFrame(() => autoGrow(ta));
-    return el('section', { class: 'dayplan' }, el('h2', {}, '全体の予定'), ta, el('div', { id: 'planConflict' }));
+    return el('section', { class: 'dayplan' }, el('h2', {}, '全体の予定（部全体のこと）'), ta, el('div', { id: 'planConflict' }));
   }
 
   function flushPlan() {
@@ -4649,6 +5226,7 @@ function saveAppSettings(s) {
         const box = $('planConflict');
         if (box) box.replaceChildren();
       }
+      dropDayCache(date);
       if (!S.saving && !S.dirty.size) setStatus('保存しました ✓', 'ok');
     }).catch(err => {
       S.saving--;
@@ -4737,13 +5315,26 @@ function saveAppSettings(s) {
       const send = el('button', { type: 'button', class: 'primary', onclick: () => {
         const text = ta.value.trim();
         if (!text) return;
-        send.disabled = true;
-        run('addComment', { date, memberId: mid, field, text }).then(c => {
-          if (!S.cm.has(key)) S.cm.set(key, []);
-          S.cm.get(key).push(c);
-          S.composing.delete(key);
+
+        const tmp = { id: 'tmp' + Date.now(), key, name: S.boot.me.name || '自分', at: '', text, _sending: true };
+        if (!S.cm.has(key)) S.cm.set(key, []);
+        S.cm.get(key).push(tmp);
+        S.composing.delete(key);
+        replaceThread(key);
+        bgRun(run('addComment', { date, memberId: mid, field, text })).then(c => {
+          const list = S.cm.get(key) || [];
+          const i = list.findIndex(x => x.id === tmp.id);
+          if (i >= 0) list[i] = c; else if (!list.some(x => x.id === c.id)) list.push(c);
+          S.cm.set(key, list);
           replaceThread(key);
-        }).catch(err => { send.disabled = false; showError(err); });
+        }).catch(err => {
+          S.cm.set(key, (S.cm.get(key) || []).filter(x => x.id !== tmp.id));
+          S.composing.add(key);
+          replaceThread(key, true);
+          const ta2 = document.querySelector(`.thread[data-thread="${CSS.escape(key)}"] .cinput textarea`);
+          if (ta2) { ta2.value = text; autoGrow(ta2); }
+          toast('コメントを送れませんでした：' + String(err.message || err));
+        });
       } }, '送信');
       box.append(el('div', { class: 'cinput' }, ta, cancel, send));
     } else if (canComment()) {
@@ -4784,7 +5375,9 @@ function saveAppSettings(s) {
   function renderComment(c) {
     const node = el('div', { class: 'cmt' });
     const head = el('div', { class: 'cmt-head' }, el('b', {}, c.name), c.at, c.edited ? '（編集済み）' : '',
-      S.newIds.has(c.id) ? el('span', { class: 'newbadge' }, '新着') : null);
+      S.newIds.has(c.id) ? el('span', { class: 'newbadge' }, '新着') : null,
+      c._sending ? el('span', { class: 'sch-saving' }, '送信中…') : null);
+    if (c._sending) { node.append(head, el('div', { class: 'cmt-text' }, c.text)); return node; }
     if (c.mine) head.append(el('button', { type: 'button', class: 'linkbtn', onclick: () => editCommentInline(node, c) }, '編集'));
     if (c.canDelete) head.append(el('button', { type: 'button', class: 'linkbtn danger', onclick: () => removeComment(c) }, '削除'));
     node.append(head, el('div', { class: 'cmt-text' }, c.text));
@@ -4796,13 +5389,12 @@ function saveAppSettings(s) {
     const save = el('button', { type: 'button', class: 'primary', onclick: () => {
       const text = ta.value.trim();
       if (!text) return;
-      save.disabled = true;
-      run('editComment', { id: c.id, text }).then(nc => {
-        const list = S.cm.get(c.key) || [];
-        const i = list.findIndex(x => x.id === c.id);
-        if (i >= 0) list[i] = nc;
-        replaceThread(c.key);
-      }).catch(err => { save.disabled = false; showError(err); });
+      const put = v => { const list = S.cm.get(c.key) || []; const i = list.findIndex(x => x.id === c.id); if (i >= 0) list[i] = v; replaceThread(c.key); };
+      put(Object.assign({}, c, { text, _sending: true }));
+      bgRun(run('editComment', { id: c.id, text })).then(put).catch(err => {
+        put(c);
+        toast('コメントを直せませんでした：' + String(err.message || err));
+      });
     } }, '保存');
     const cancel = el('button', { type: 'button', class: 'ghost', onclick: () => replaceThread(c.key) }, 'やめる');
     node.querySelector('.cmt-text').replaceWith(el('div', { class: 'cinput' }, ta, cancel, save));
@@ -4811,10 +5403,14 @@ function saveAppSettings(s) {
 
   function removeComment(c) {
     if (!confirm('このコメントを削除しますか？')) return;
-    run('deleteComment', { id: c.id }).then(() => {
-      S.cm.set(c.key, (S.cm.get(c.key) || []).filter(x => x.id !== c.id));
+    const before = (S.cm.get(c.key) || []).slice();
+    S.cm.set(c.key, before.filter(x => x.id !== c.id));
+    replaceThread(c.key);
+    bgRun(run('deleteComment', { id: c.id })).catch(err => {
+      S.cm.set(c.key, before);
       replaceThread(c.key);
-    }).catch(showError);
+      toast('コメントを削除できませんでした：' + String(err.message || err));
+    });
   }
 
   function replaceThread(key, focusInput) {
@@ -4890,32 +5486,70 @@ function saveAppSettings(s) {
   function saveThemes() {
     const mid = $('themeWho').value;
     const themeIds = Array.from($('themeChecks').querySelectorAll('input:checked')).map(i => i.value);
-    $('themeSave').disabled = true;
-    run('saveMemberThemes', { memberId: mid, themeIds }).then(ids => {
+    const before = (S.boot.memberThemes[mid] || []).slice();
+    S.boot.memberThemes[mid] = themeIds;
+    $('themeDialog').close();
+    if (S.day) renderDay();
+    bgRun(run('saveMemberThemes', { memberId: mid, themeIds })).then(ids => {
       S.boot.memberThemes[mid] = ids;
-      $('themeSave').disabled = false;
-      $('themeDialog').close();
       toast('所属テーマを保存しました');
-      renderDay();
     }).catch(err => {
-      $('themeSave').disabled = false;
-      showError(err);
+      S.boot.memberThemes[mid] = before;
+      if (S.day) renderDay();
+      toast('所属テーマを保存できませんでした：' + String(err.message || err));
     });
   }
 
   const HIST = { member: null, theme: null };
+
+  const MEMO = new Map(); // キー → { v, at }
+  const MEMO_LOADING = new Map();
+  function memoFetch(key, call) {
+    if (MEMO_LOADING.has(key)) return MEMO_LOADING.get(key);
+    const p = call().then(v => {
+      MEMO_LOADING.delete(key);
+      MEMO.set(key, { v, at: Date.now() });
+      if (MEMO.size > 40) MEMO.delete(MEMO.keys().next().value);
+      return v;
+    }, err => { MEMO_LOADING.delete(key); throw err; });
+    MEMO_LOADING.set(key, p);
+    return p;
+  }
+  function memoLoad(key, call, show, maxAge) {
+    const c = MEMO.get(key);
+    if (c) show(c.v, true);
+    if (c && Date.now() - c.at < maxAge) return Promise.resolve(c.v);
+    return memoFetch(key, call).then(v => { show(v, false); return v; });
+  }
+  function memoPrefetch(key, call) {
+    if (MEMO.has(key) || MEMO_LOADING.has(key)) return;
+    memoFetch(key, call).catch(() => { /* 開いたときに読めばよい */ });
+  }
+  const HIST_FRESH_MS = 30 * 1000;
+
+  function prefetchViews() {
+    const go = () => {
+      const me = S.boot.me;
+      if (me.memberId) memoPrefetch('m:' + me.memberId, () => run('getHistory', { memberId: me.memberId }));
+      const mine = (S.boot.memberThemes[me.memberId] || [])[0];
+      if (mine) memoPrefetch('t:' + mine, () => run('getHistory', { themeId: mine }));
+      const fy = Number($('tlYear').value);
+      if (fy) memoPrefetch('tl:' + fy, () => run('getTimeline', { from: `${fy}-04-01`, to: `${fy + 1}-03-31` }));
+    };
+    setTimeout(() => { if (window.requestIdleCallback) requestIdleCallback(go, { timeout: 5000 }); else go(); }, 2500);
+  }
 
   function loadMemberHistory() {
     const mid = $('histMember').value;
     const box = $('memberBody');
     HIST.member = null;
     if (!mid) { box.replaceChildren(el('div', { class: 'empty-box' }, '部員を選んでください')); return; }
-    box.replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
-    run('getHistory', { memberId: mid }).then(res => {
-      if ($('histMember').value !== mid) return;
+    if (!MEMO.has('m:' + mid)) box.replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
+    memoLoad('m:' + mid, () => run('getHistory', { memberId: mid }), res => {
+      if ($('histMember').value !== mid || S.view !== 'member') return;
       HIST.member = takeHistory(res);
       renderMemberHistory();
-    }).catch(showError);
+    }, HIST_FRESH_MS).catch(showError);
   }
 
   function renderMemberHistory() {
@@ -4938,12 +5572,12 @@ function saveAppSettings(s) {
     const box = $('themeBody');
     HIST.theme = null;
     if (!tid) { box.replaceChildren(el('div', { class: 'empty-box' }, 'テーマを選んでください')); return; }
-    box.replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
-    run('getHistory', { themeId: tid }).then(res => {
-      if ($('histTheme').value !== tid) return;
+    if (!MEMO.has('t:' + tid)) box.replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
+    memoLoad('t:' + tid, () => run('getHistory', { themeId: tid }), res => {
+      if ($('histTheme').value !== tid || S.view !== 'theme') return;
       HIST.theme = takeHistory(res);
       renderThemeHistory();
-    }).catch(showError);
+    }, HIST_FRESH_MS).catch(showError);
   }
 
   function renderThemeHistory() {
@@ -5252,22 +5886,25 @@ function saveAppSettings(s) {
           el('span', { class: 'mybox-kind' }, m.kind),
           el('span', { class: 'mybox-title', title: m.title }, m.title),
           msPill(m, base, false),
-          isHidden(m) ? el('button', { type: 'button', class: 'linkbtn hid-btn', title: '自分の画面に戻します', onclick: ev => hideMs(m, false, ev.currentTarget) }, '戻す')
-            : daysUntil(S.boot.today, m.due) > HIDE_UNTIL_DAYS ? el('button', { type: 'button', class: 'linkbtn hid-btn', title: `自分の画面だけから隠します（期限の${HIDE_UNTIL_DAYS}日前にまた出ます）`, onclick: ev => hideMs(m, true, ev.currentTarget) }, '隠す') : null);
+          isHidden(m) ? el('button', { type: 'button', class: 'linkbtn hid-btn', title: '自分の画面に戻します', onclick: () => hideMs(m, false) }, '戻す')
+            : daysUntil(S.boot.today, m.due) > HIDE_UNTIL_DAYS ? el('button', { type: 'button', class: 'linkbtn hid-btn', title: `自分の画面だけから隠します（期限の${HIDE_UNTIL_DAYS}日前にまた出ます）`, onclick: () => hideMs(m, true) }, '隠す') : null);
       })));
   }
 
   const HIDE_UNTIL_DAYS = 7; // 隠した締切・目標は、期限の7日前からまた出す
 
-  function hideMs(m, on, btn) {
-    if (btn) btn.disabled = true;
-    run('hideMilestone', m.id, on).then(ids => {
-      S.boot.hiddenMs = ids;
-      if (!ids.length) S.showHiddenMs = false;
-      renderDay();
-      if (on) toast(`「${short(m.title, 20)}」を隠しました（${fmtDate(addDaysKey(m.due, -HIDE_UNTIL_DAYS)).text}からまた出ます）`, '元に戻す', () => hideMs(m, false));
-      else toast('戻しました');
-    }).catch(err => { if (btn) btn.disabled = false; showError(err); });
+  function hideMs(m, on) {
+    const before = (S.boot.hiddenMs || []).slice();
+    S.boot.hiddenMs = on ? before.concat(m.id) : before.filter(id => id !== m.id);
+    if (!S.boot.hiddenMs.length) S.showHiddenMs = false;
+    renderDay();
+    if (on) toast(`「${short(m.title, 20)}」を隠しました（${fmtDate(addDaysKey(m.due, -HIDE_UNTIL_DAYS)).text}からまた出ます）`, '元に戻す', () => hideMs(m, false));
+    else toast('戻しました');
+    bgRun(run('hideMilestone', m.id, on)).then(ids => { S.boot.hiddenMs = ids; }).catch(err => {
+      S.boot.hiddenMs = before;
+      if (S.view === 'day' && S.day) renderDay();
+      toast('保存できませんでした：' + String(err.message || err));
+    });
   }
 
   function msPill(m, baseKey, withTitle) {
@@ -5316,6 +5953,7 @@ function saveAppSettings(s) {
   }
 
   function renderMilestones() {
+    if (S.sch && S.sch.view === 'grid' && S.view === 'plan') renderSchedule(); // 班の予定表を出しているときは、そちらも新しくする
     const showDone = $('msShowDone').checked;
     const fTheme = $('msTheme').value;
     const today = S.boot.today;
@@ -5351,26 +5989,34 @@ function saveAppSettings(s) {
   function msStateButton(m) {
     const done = m.state === '予定';
     return el('button', { type: 'button', class: done ? 'msdone' : 'linkbtn', title: done ? '完了にします' : '状態を「予定」に戻します',
-      onclick: ev => { ev.stopPropagation(); setMsState(m, done ? '完了' : '予定', ev.currentTarget); } },
+      onclick: ev => { ev.stopPropagation(); setMsState(m, done ? '完了' : '予定'); } },
       done ? '✓ 完了' : '予定に戻す');
   }
 
-  function setMsState(m, state, btn) {
-    const before = m.state;
-    if (btn) btn.disabled = true;
-    run('setMilestoneState', m.id, state).then(list => {
-      S.boot.milestones = list;
-      renderMilestones();
-      loadTimeline();
-      if (state === '完了') toast(`「${m.title.length > 20 ? m.title.slice(0, 20) + '…' : m.title}」を完了にしました`, '元に戻す', () => setMsState(m, before));
-      else toast('予定に戻しました');
-    }).catch(err => { if (btn) btn.disabled = false; toast(String(err.message || err)); });
+  function msRedraw() {
+    if (S.view === 'plan') { if (S.sch && S.sch.view === 'grid') renderSchedule(); else { renderMilestones(); loadTimeline(); } }
+    if (S.view === 'day' && S.day) renderDay();
   }
 
-  function openMilestoneDialog(m) {
+  function setMsState(m, state) {
+    const cur = (S.boot.milestones || []).find(x => x.id === m.id) || m;
+    const before = cur.state;
+    cur.state = state;
+    msRedraw();
+    if (state === '完了') toast(`「${short(m.title, 20)}」を完了にしました`, '元に戻す', () => setMsState(m, before));
+    else toast('予定に戻しました');
+    bgRun(run('setMilestoneState', m.id, state)).then(list => { S.boot.milestones = list; msRedraw(); }).catch(err => {
+      cur.state = before;
+      msRedraw();
+      toast('保存できませんでした：' + String(err.message || err));
+    });
+  }
+
+  function openMilestoneDialog(m, preset) {
+    if (m && m._saving) { toast('保存しています。少し待ってから開いてください'); return; }
     const me = S.boot.me;
     const box = $('msFThemes');
-    const chosen = m ? m.themeIds.slice()
+    const chosen = m ? m.themeIds.slice() : preset ? preset.themeIds.slice()
       : ($('msTheme').value ? [$('msTheme').value] : (me.isTeacher ? [MS_ALL] : (S.boot.memberThemes[me.memberId] || []).slice(0, 1)));
     const themes = me.isTeacher
       ? [MS_ALL].concat(S.boot.themes.filter(t => t.state !== '完了' || chosen.includes(t.id)).map(t => t.id))
@@ -5389,7 +6035,7 @@ function saveAppSettings(s) {
     }));
     $('msFKind').value = m ? m.kind : '大会・提出';
     $('msFTitle').value = m ? m.title : '';
-    $('msFDue').value = m ? m.due : '';
+    $('msFDue').value = m ? m.due : (preset && preset.due) || '';
     $('msFState').value = m ? m.state : '予定';
     $('msErr').textContent = '';
     $('msDelete').hidden = !m;
@@ -5409,37 +6055,48 @@ function saveAppSettings(s) {
     if (!p.themeIds.length) { $('msErr').textContent = 'テーマを1つ以上選んでください'; return; }
     if (!p.title) { $('msErr').textContent = '内容を入れてください'; return; }
     if (!p.due) { $('msErr').textContent = '期限の日付を選んでください'; return; }
-    $('msSave').disabled = true;
-    run('saveMilestone', p).then(list => {
-      $('msSave').disabled = false;
+
+    const before = (S.boot.milestones || []).map(x => Object.assign({}, x));
+    const cur = p.id && (S.boot.milestones || []).find(x => x.id === p.id);
+    if (cur) Object.assign(cur, p, { _saving: true });
+    else S.boot.milestones = (S.boot.milestones || []).concat(Object.assign({ id: 'tmp' + Date.now(), createdBy: '', _saving: true }, p));
+    $('msDialog').close();
+    msRedraw();
+    bgRun(run('saveMilestone', p)).then(list => {
       S.boot.milestones = list;
-      $('msDialog').close();
-      toast('保存しました');
-      renderMilestones();
-      loadTimeline();
-    }).catch(err => { $('msSave').disabled = false; $('msErr').textContent = String(err.message || err); });
+      msRedraw();
+      toast('締切・目標を保存しました');
+    }).catch(err => {
+      S.boot.milestones = before;
+      msRedraw();
+      bgFail(err, $('msDialog'), 'msErr', '締切・目標');
+    });
   }
 
   function deleteMilestoneFromDialog() {
     const id = $('msDialog').dataset.id;
     if (!id || !confirm('この締切・目標を削除しますか？')) return;
-    run('deleteMilestone', id).then(list => {
-      S.boot.milestones = list;
-      $('msDialog').close();
-      renderMilestones();
-      loadTimeline();
-    }).catch(err => { $('msErr').textContent = String(err.message || err); });
+    const before = (S.boot.milestones || []).slice();
+    S.boot.milestones = before.filter(x => x.id !== id);
+    $('msDialog').close();
+    msRedraw();
+    bgRun(run('deleteMilestone', id)).then(list => { S.boot.milestones = list; msRedraw(); toast('削除しました'); }).catch(err => {
+      S.boot.milestones = before;
+      msRedraw();
+      toast('削除できませんでした：' + String(err.message || err));
+    });
   }
 
   function loadTimeline() {
     const fy = Number($('tlYear').value);
     const from = `${fy}-04-01`;
     const to = `${fy + 1}-03-31`;
-    $('timeline').replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
-    run('getTimeline', { from, to }).then(dates => {
+    if (!MEMO.has('tl:' + fy)) $('timeline').replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
+
+    memoLoad('tl:' + fy, () => run('getTimeline', { from, to }), dates => {
       if (Number($('tlYear').value) !== fy) return;
       renderTimeline(from, to, dates);
-    }).catch(showError);
+    }, 5 * 60 * 1000).catch(showError);
   }
 
   function renderTimeline(from, to, dates) {
@@ -5606,9 +6263,15 @@ function saveAppSettings(s) {
     const mine = (t.mySpent || {})[date] || 0;
     const b = (label, fn, title, cls) => el('button', { type: 'button', class: cls || 'ghost sm', title,
       onclick: ev => { ev.stopPropagation(); ev.currentTarget.disabled = true; fn(); } }, label);
-    const add = h => taskAct(run('addTaskTime', t.id, date, h), h > 0 ? `${isToday ? '今日' : fmtDate(date).text}に ${hrs(h)}時間を記録しました` : '取り消しました');
+    const add = h => taskQuick(t, x => {
+      x.spent = (Number(x.spent) || 0) + h;
+      x.mySpent = Object.assign({}, x.mySpent);
+      x.mySpent[date] = Math.max(0, (x.mySpent[date] || 0) + h);
+      if (h > 0 && x.remain !== '') x.remain = Math.max(0, Number(x.remain) - h);
+      if (h > 0 && x.state === '未着手') x.state = '進行中';
+    }, () => run('addTaskTime', t.id, date, h), h > 0 ? `${isToday ? '今日' : fmtDate(date).text}に ${hrs(h)}時間を記録しました` : '取り消しました');
     const rem = t.remain === '' ? null : Number(t.remain);
-    const setRem = v => taskAct(run('setTaskRemaining', t.id, Math.max(0, v)), '');
+    const setRem = v => taskQuick(t, x => { x.remain = Math.max(0, v); }, () => run('setTaskRemaining', t.id, Math.max(0, v)), '');
     return el('div', { class: 'tk-time' },
       el('span', { class: 'hint' }, isToday ? '今日かけた時間：' : `${fmtDate(date).text}にかけた時間：`),
       mine ? el('b', {}, `${hrs(mine)}h `) : null,
@@ -5620,12 +6283,33 @@ function saveAppSettings(s) {
         : el('span', { class: 'tk-rem' }, b('−', () => setRem(rem - 0.5), '0.5時間へらす', 'ghost sm'), el('b', {}, ` ${hrs(rem)}h `), b('＋', () => setRem(rem + 0.5), '0.5時間ふやす（新しい難しさが見つかったときなど）', 'ghost sm')));
   }
 
-  function taskAct(call, msg, undoLabel, undo) {
-    return call.then(res => {
-      setTasks(res.tasks);
+  function taskQuick(t, patch, call, msg, undoLabel, undo) {
+    const cur = (S.boot.tasks || []).find(x => x.id === t.id) || t;
+    const before = JSON.parse(JSON.stringify(cur));
+    patch(cur);
+    cur._saving = true;
+    S.tkPend = (S.tkPend || 0) + 1;
+    setTasks();
+    rerenderTasks();
+    const settle = () => {
+      if (--S.tkPend > 0) return false;
+      if (S.tkLast) { setTasks(S.tkLast.tasks); S.tkLast = null; return true; }
+      return false;
+    };
+    return bgRun(call()).then(res => {
+      S.tkLast = res;
+      settle();
       rerenderTasks();
       if (msg) toast(msg, undoLabel, undo);
-    }).catch(showError);
+    }, err => {
+      if (!settle() && !S.tkPend) {
+        const i = (S.boot.tasks || []).findIndex(x => x.id === before.id);
+        if (i >= 0) S.boot.tasks[i] = before;
+        setTasks();
+      }
+      rerenderTasks();
+      toast('保存できませんでした：' + String(err.message || err));
+    });
   }
 
   function rerenderTasks() {
@@ -5640,16 +6324,18 @@ function saveAppSettings(s) {
 
   function setTaskStateUI(t, state) {
     const before = t.state;
+    const to = s => x => { x.state = s; if (s === '完了') { x.doneAt = S.boot.today; x.doneBy = S.boot.me.name || ''; } };
     const msg = state === '完了' ? `「${short(t.title, 20)}」を完了にしました` : state === '進行中' ? '進行中にしました' : '';
-    taskAct(run('setTaskState', t.id, state), msg, state === '完了' ? '元に戻す' : null,
-      state === '完了' ? () => taskAct(run('setTaskState', t.id, before), '元に戻しました') : null);
+    taskQuick(t, to(state), () => run('setTaskState', t.id, state), msg, state === '完了' ? '元に戻す' : null,
+      state === '完了' ? () => taskQuick(t, to(before), () => run('setTaskState', t.id, before), '元に戻しました') : null);
   }
 
   function askStuck(t) {
     const reason = prompt('困っていることを一言で（例：材料待ち、やり方がわからない）。班のリーダーと先生に知らせます。', t.stuck || '');
     if (reason == null) return;
-    if (!reason.trim()) { if (t.stuck) taskAct(run('setTaskStuck', t.id, ''), '🆘 を取り消しました'); return; }
-    taskAct(run('setTaskStuck', t.id, reason.trim()), '🆘 を付けました。リーダーと先生に知らせました');
+    const r = reason.trim();
+    if (!r) { if (t.stuck) taskQuick(t, x => { x.stuck = ''; }, () => run('setTaskStuck', t.id, ''), '🆘 を取り消しました'); return; }
+    taskQuick(t, x => { x.stuck = r; }, () => run('setTaskStuck', t.id, r), '🆘 を付けました。リーダーと先生に知らせました');
   }
 
   function taskButtons(t, withStuck) {
@@ -5657,9 +6343,13 @@ function saveAppSettings(s) {
     const b = (label, cls, fn, title) => el('button', { type: 'button', class: cls, title,
       onclick: ev => { ev.stopPropagation(); ev.currentTarget.disabled = true; fn(); } }, label);
     const box = el('div', { class: 'tk-acts' });
+    if (t._saving) box.append(el('span', { class: 'sch-saving' }, '保存中…'));
     if (me.memberId && t.pending.includes(me.memberId)) {
-      box.append(b('引き受ける', 'primary', () => taskAct(run('respondTask', t.id, true), '引き受けました')),
-        b('むずかしい', 'ghost', () => taskAct(run('respondTask', t.id, false), '担当から外れました。割り振った人に知らせました')));
+      const mine = me.memberId;
+      box.append(b('引き受ける', 'primary', () => taskQuick(t, x => { x.pending = x.pending.filter(id => id !== mine); },
+        () => run('respondTask', t.id, true), '引き受けました')),
+        b('むずかしい', 'ghost', () => taskQuick(t, x => { x.pending = x.pending.filter(id => id !== mine); x.assignees = x.assignees.filter(id => id !== mine); },
+          () => run('respondTask', t.id, false), '担当から外れました。割り振った人に知らせました')));
       return box;
     }
     const live = t.state === '未着手' || t.state === '進行中';
@@ -5671,9 +6361,9 @@ function saveAppSettings(s) {
 
       if (on) {
         box.append(el('span', { class: 'tk-wanted' }, '🙋 手を挙げています'),
-          b('取り消す', 'ghost sm', () => taskAct(run('wantTask', t.id, false), '「やってみたい」を取り消しました'), '「やってみたい」を取り消します'));
+          b('取り消す', 'ghost sm', () => taskQuick(t, x => { x.wants = x.wants.filter(id => id !== me.memberId); }, () => run('wantTask', t.id, false), '「やってみたい」を取り消しました'), '「やってみたい」を取り消します'));
       } else {
-        box.append(b('🙋 やってみたい', 'ghost', () => taskAct(run('wantTask', t.id, true), '「やってみたい」を伝えました'), '担当してみたいことを伝えます'));
+        box.append(b('🙋 やってみたい', 'ghost', () => taskQuick(t, x => { x.wants = x.wants.concat(me.memberId); }, () => run('wantTask', t.id, true), '「やってみたい」を伝えました'), '担当してみたいことを伝えます'));
       }
     }
     return box.childNodes.length ? box : null;
@@ -5714,6 +6404,13 @@ function saveAppSettings(s) {
     $('tkHistBtn').addEventListener('click', loadTaskHistory);
     $('tkFTheme').addEventListener('change', () => { fillTaskMs($('tkFMs').value); renderWhoChecks(); });
     $('tkForm').addEventListener('submit', e => { e.preventDefault(); saveTaskFromDialog(); });
+    $('planModes').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { S.sch.view = b.dataset.v; renderPlanView(); }));
+    $('tpForm').addEventListener('submit', e => { e.preventDefault(); saveTeamPlanDialog(); });
+    $('tpCancel').addEventListener('click', () => $('tpDialog').close());
+    $('adForm').addEventListener('submit', e => { e.preventDefault(); saveAnnualDialog(); });
+    $('adCancel').addEventListener('click', () => $('adDialog').close());
+    $('imRun').addEventListener('click', runImport);
+    $('imCancel').addEventListener('click', () => $('imDialog').close());
     $('aiMs').addEventListener('change', () => { fillAiPrompt(); renderAiPreview(); });
     $('aiCopy').addEventListener('click', copyAiPrompt);
     $('aiRead').addEventListener('click', readAiReply);
@@ -5950,6 +6647,508 @@ function saveAppSettings(s) {
         el('button', { type: 'button', class: 'linkbtn', onclick: toTasks }, 'タスクを見る')),
       el('ul', { class: 'tk-mylist' }, ...ask.map(askRow), ...rest.map(row))));
     return wrap;
+  }
+
+  const SCH_PLAN_BASE = ['', '○', '△', '◎', '×']; // 活動予定：空欄（平日のふだん）・午前・午後・一日・なし
+
+  function fillKids(node, ...kids) {
+    node.replaceChildren(...kids.flat().filter(k => k != null && k !== false));
+  }
+
+  function initSchedule() {
+    const me = S.boot.me;
+    const own = S.boot.memberThemes[me.memberId] || [];
+    const saved = (S.boot.scheduleTeams || []).filter(id => S.themeById.has(id));
+    const teams = saved.length ? saved : own.length ? own.slice() : S.boot.themes.filter(t => t.state === '進行中').slice(0, 3).map(t => t.id);
+
+    const savedOrder = (S.boot.scheduleOrder || []).filter(id => S.themeById.has(id));
+    let order = savedOrder.slice();
+    S.boot.themes.forEach(t => { if (!order.includes(t.id)) order.push(t.id); }); // 新しい班は後ろに
+    if (!savedOrder.length) order = slotFill(order, teams.filter(id => S.themeById.has(id)));
+    S.sch = {
+      view: 'grid', mode: 'month', month: S.boot.today.slice(0, 7), activeOnly: false, scrolled: false,
+      order,
+      teams: order.filter(id => teams.includes(id)),
+      widths: Object.assign({}, S.boot.scheduleWidths || {}),
+    };
+    setCalendar(S.boot.calendar);
+    setTeamPlans(S.boot.teamPlans);
+  }
+
+  function slotFill(order, seq) {
+    const set = new Set(seq);
+    const out = order.slice();
+    let k = 0;
+    out.forEach((id, i) => { if (set.has(id)) out[i] = seq[k++]; });
+    return out;
+  }
+
+  function setCalendar(cal, days) {
+    if (cal) S.boot.calendar = cal;
+    S.calMap = new Map((S.boot.calendar || []).map(d => [d.date, d]));
+    if (days) {
+      S.boot.days = days;
+      const i = days.findIndex(d => d.date === S.dateKey);
+      if (i >= 0) S.dayIdx = i;
+      resetLoadCache();
+    }
+  }
+
+  function setTeamPlans(list) {
+    if (list) S.boot.teamPlans = list;
+    S.tpMap = new Map((S.boot.teamPlans || []).map(p => [p.date + '|' + p.themeId, p.text]));
+  }
+
+  function renderPlanView() {
+    const grid = S.sch.view === 'grid';
+    $('planModes').querySelectorAll('button').forEach(b => b.classList.toggle('is-active', b.dataset.v === S.sch.view));
+    $('schedWrap').hidden = !grid;
+    $('msWrap').hidden = grid;
+    if (grid) renderSchedule();
+    else { renderMilestones(); loadTimeline(); }
+  }
+
+  function monthKeyAdd(ym, n) {
+    const [y, m] = ym.split('-').map(Number);
+    const d = new Date(Date.UTC(y, m - 1 + n, 1));
+    return d.toISOString().slice(0, 7);
+  }
+
+  function schRange() {
+    if (S.sch.mode === 'month') {
+      const from = S.sch.month + '-01';
+      return [from, addDaysKey(monthKeyAdd(S.sch.month, 1) + '-01', -1)];
+    }
+    const [y, m] = S.sch.month.split('-').map(Number);
+    const fy = m >= 4 ? y : y - 1;
+    return [`${fy}-04-01`, `${fy + 1}-03-31`];
+  }
+
+  function renderSchedule() {
+    if (S.schResizing) return;
+    const me = S.boot.me;
+    const today = S.boot.today;
+    const [from, to] = schRange();
+    const [y, m] = S.sch.month.split('-').map(Number);
+    const fy = m >= 4 ? y : y - 1;
+    const isMonth = S.sch.mode === 'month';
+    const step = n => { S.sch.month = monthKeyAdd(S.sch.month, isMonth ? n : n * 12); S.sch.scrolled = true; renderSchedule(); };
+    const seg = (v, label) => el('button', { type: 'button', class: S.sch.mode === v ? 'is-active' : '', onclick: () => { S.sch.mode = v; S.sch.scrolled = false; renderSchedule(); } }, label);
+    fillKids($('schBar'), 
+      el('span', { class: 'seg' }, seg('month', '月ごと'), seg('year', '1年間を続けて')),
+      el('button', { type: 'button', class: 'ghost sm', onclick: () => step(-1) }, isMonth ? `◀ ${Number(monthKeyAdd(S.sch.month, -1).slice(5))}月` : '◀ 前の年度'),
+      el('b', { class: 'sch-title' }, isMonth ? `${y}年${m}月` : `${fy}年度（${fy}年4月〜${fy + 1}年3月）`),
+      el('button', { type: 'button', class: 'ghost sm', onclick: () => step(1) }, isMonth ? `${Number(monthKeyAdd(S.sch.month, 1).slice(5))}月 ▶` : '次の年度 ▶'),
+      el('button', { type: 'button', class: 'linkbtn', onclick: () => { S.sch.month = today.slice(0, 7); S.sch.scrolled = false; renderSchedule(); } }, '今日'),
+      el('span', { class: 'spacer' }),
+      el('label', { class: 'hint' }, el('input', { type: 'checkbox', checked: S.sch.activeOnly, onchange: ev => { S.sch.activeOnly = ev.target.checked; renderSchedule(); } }), ' 活動日だけ'),
+      isMonth ? el('button', { type: 'button', class: 'ghost sm', onclick: printSchedule, title: 'この月の表を印刷します（PDF にもできます）' }, '🖨 この月を印刷') : null,
+      me.isTeacher ? el('button', { type: 'button', class: 'ghost sm', onclick: openImportDialog, title: '年間予定の班の列と、全体の予定の「班名：…」の行を、班の予定に取り込みます' }, '📥 取り込み') : null);
+
+    const toggle = id => {
+      const on = new Set(S.sch.teams);
+      if (on.has(id)) on.delete(id); else on.add(id);
+      S.sch.teams = S.sch.order.filter(x => on.has(x));
+      renderSchedule();
+      saveSchTeams();
+    };
+    const chip = t => el('button', { type: 'button', draggable: 'true', 'data-k': t.id,
+      class: 'sch-chip' + (S.sch.teams.includes(t.id) ? ' on' : ''), style: `--gc:${t._color}`,
+      title: '押すと表に出す・出さないを切り替えます。つかんで左右に動かすと、並び（列の順番）を変えられます',
+      onclick: () => toggle(t.id),
+      ondragstart: ev => { S.chipDrag = t.id; ev.dataTransfer.effectAllowed = 'move'; try { ev.dataTransfer.setData('text/plain', t.id); } catch (e) { /* なくてよい */ } },
+      ondragend: () => { S.chipDrag = null; },
+      ondragover: ev => { if (S.chipDrag && S.chipDrag !== t.id) { ev.preventDefault(); ev.currentTarget.classList.add('drop'); } },
+      ondragleave: ev => ev.currentTarget.classList.remove('drop'),
+      ondrop: ev => { ev.preventDefault(); if (S.chipDrag) moveSchChip(S.chipDrag, t.id); } },
+      S.sch.teams.includes(t.id) ? '✓ ' : '', t.name);
+    $('schTeams').replaceChildren(el('span', { class: 'hint' }, '並べる班：'),
+      ...S.sch.order.map(id => S.themeById.get(id)).filter(t => t && (t.state !== '完了' || S.sch.teams.includes(t.id))).map(chip));
+
+    const teams = S.sch.teams.filter(id => S.themeById.has(id));
+    const cols = ['_d', '_act', '_ev', ...teams];
+    const msOn = (k, gid) => (S.boot.milestones || []).filter(x => x.due === k && x.state !== '中止' && x.themeIds.includes(gid));
+    const rows = [];
+    for (let k = from; k <= to; k = addDaysKey(k, 1)) {
+      const d = S.calMap.get(k);
+      if (S.sch.activeOnly && !(d && d.active)) continue;
+      const wd = fmtDate(k).wd;
+      const hol = (d && d.holiday) || wd === '土' || wd === '日';
+      const off = !d || !d.active;
+      const adSaving = S.schPend && S.schPend.has(k);
+      const left = me.isTeacher ? { class: 'sch-l can' + (adSaving ? ' saving' : ''), title: '押すと、この日の活動と行事を直せます（年間予定に保存）', onclick: () => openAnnualDialog(k) } : { class: 'sch-l' };
+      const act = !d ? el('span', { class: 'hint' }, '—')
+        : d.active ? [el('b', {}, d.plan || '○'), d.time ? ' ' + d.time : '', d.place ? el('div', { class: 'hint' }, d.place) : null]
+          : el('span', {}, (d.plan && /[×✕✖]/.test(d.plan) ? d.plan : '×') + ' 活動なし');
+      const allMs = (S.boot.milestones || []).filter(x => x.due === k && x.state !== '中止' && x.themeIds.includes(MS_ALL));
+      rows.push(el('tr', { class: [hol ? 'hol' : '', off ? 'off' : '', k === today ? 'today' : ''].join(' '), 'data-date': k },
+        el('td', Object.assign({}, left, { class: left.class + ' sch-d' }), `${Number(k.slice(5, 7))}/${Number(k.slice(8))}`, el('span', { class: 'sch-wd' }, wd),
+          k === today ? el('div', { class: 'sch-today' }, '今日') : null),
+        el('td', Object.assign({}, left), ...[].concat(act), adSaving ? el('div', { class: 'sch-saving' }, '保存中…') : null),
+        el('td', Object.assign({}, left), ...[d && d.event, d && d.event2, d && d.note].filter(Boolean).map(t => el('div', {}, t)),
+          ...allMs.map(x => el('div', { class: 'sch-ms' + (x.state === '完了' ? ' done' : '') }, `◆ ${x.title}`))),
+        ...teams.map(gid => {
+          const text = S.tpMap.get(k + '|' + gid) || '';
+          const tks = (S.boot.tasks || []).filter(t => t.themeId === gid && t.due === k && isLive(t));
+          const saving = S.schPend && S.schPend.has(k + '|' + gid);
+          return el('td', { class: 'sch-c' + (saving ? ' saving' : ''), onclick: () => openTeamPlanDialog(k, gid), title: canEditMs([gid]) ? '押すと、この日の班の予定を書けます' : '押すと詳しく見られます' },
+            ...msOn(k, gid).map(x => el('div', { class: 'sch-ms' + (x.state === '完了' ? ' done' : '') }, `◆ ${x.kind === '目標' ? '目標' : x.kind}：${x.title}`)),
+            text ? el('div', { class: 'sch-plan' }, text) : null,
+            saving ? el('div', { class: 'sch-saving' }, '保存中…') : null,
+            ...tks.map(t => el('div', { class: 'sch-tk' }, `☐ ${t.title}`)));
+        })));
+    }
+    const head = gid => {
+      const t = S.themeById.get(gid);
+      const i = teams.indexOf(gid);
+      return el('th', { class: 'sch-th', style: `--gc:${t._color}`, 'data-k': gid,
+        ondragover: ev => { if (S.schDrag && S.schDrag !== gid) { ev.preventDefault(); ev.currentTarget.classList.add('drop'); } },
+        ondragleave: ev => ev.currentTarget.classList.remove('drop'),
+        ondrop: ev => { ev.preventDefault(); if (S.schDrag) moveSchTeam(S.schDrag, i); } },
+        el('span', { class: 'sch-grip', draggable: 'true', title: 'つかんで左右に動かすと、列の順番を変えられます',
+          ondragstart: ev => { S.schDrag = gid; ev.dataTransfer.effectAllowed = 'move'; try { ev.dataTransfer.setData('text/plain', gid); } catch (e) { /* なくてよい */ } },
+          ondragend: () => { S.schDrag = null; } }, '⠿'),
+        el('span', { class: 'sch-mv' },
+          el('button', { type: 'button', title: '左へ', disabled: i === 0, onclick: () => moveSchTeam(gid, i - 1) }, '◀'),
+          el('button', { type: 'button', title: '右へ', disabled: i === teams.length - 1, onclick: () => moveSchTeam(gid, i + 1) }, '▶')),
+        el('span', { class: 'sch-thn', title: t.name }, t.name),
+        schResizer(gid));
+    };
+    const colgroup = el('colgroup', {}, ...cols.map(k => el('col', { 'data-k': k, style: `width:${schWidth(k)}px` })));
+    fillKids($('schGrid'), el('h2', { class: 'sch-print-h' }, (isMonth ? `${y}年${m}月` : `${fy}年度`) + ' の予定'), el('div', { class: 'sch-wrap' }, el('table', { class: 'sch-table', style: `width:${cols.reduce((n, k) => n + schWidth(k), 0)}px` },
+      colgroup,
+      el('thead', {}, el('tr', {}, el('th', { class: 'sch-d' }, '日付', schResizer('_d')), el('th', {}, '活動', schResizer('_act')),
+        el('th', {}, (S.boot.eventNames || ['行事']).join('・'), schResizer('_ev')),
+        ...teams.map(head))),
+      el('tbody', {}, ...rows))),
+      teams.length ? el('p', { class: 'hint sch-tip' }, '列の順番は、班の見出しの ⠿ をつかんで動かすか、◀ ▶ で変えられます。列の幅は、見出しの右の端をつかんで変えられます（2回続けて押すと元の幅）。') : null,
+      !teams.length ? el('p', { class: 'hint' }, '上の「並べる班」で、見たい班を選んでください。') : null,
+      !rows.length ? el('div', { class: 'empty-box' }, 'この期間に活動日はありません') : null);
+
+    if (!S.sch.scrolled) {
+      S.sch.scrolled = true;
+      const tr = $('schGrid').querySelector('tr.today');
+      const wrap = $('schGrid').querySelector('.sch-wrap');
+      if (tr && wrap) requestAnimationFrame(() => { wrap.scrollTop = Math.max(0, tr.offsetTop - 60); });
+    }
+  }
+
+  const SCH_W0 = { _d: 72, _act: 120, _ev: 180 };
+  function schWidth(k) { return (S.sch.widths && S.sch.widths[k]) || SCH_W0[k] || 200; }
+
+  function saveSchTeams() {
+    clearTimeout(S.schSaveT);
+    S.schSaveT = setTimeout(() => {
+      if (!S.boot.me.email) return;
+      bgRun(run('saveScheduleTeams', S.sch.teams)).catch(() => {});
+      bgRun(run('saveScheduleOrder', S.sch.order)).catch(() => {});
+    }, 1500);
+  }
+
+  function moveSchTeam(gid, i) {
+    S.schDrag = null;
+    const list = S.sch.teams.filter(id => S.themeById.has(id) && id !== gid);
+    list.splice(Math.max(0, Math.min(i, list.length)), 0, gid);
+    S.sch.order = slotFill(S.sch.order, list);
+    S.sch.teams = list;
+    renderSchedule();
+    saveSchTeams();
+  }
+
+  function moveSchChip(id, target) {
+    S.chipDrag = null;
+    const order = S.sch.order.slice();
+    const from = order.indexOf(id), to = order.indexOf(target);
+    if (from < 0 || to < 0 || from === to) { renderSchedule(); return; }
+    order.splice(from, 1);
+    order.splice(order.indexOf(target) + (from < to ? 1 : 0), 0, id);
+    S.sch.order = order;
+    const on = new Set(S.sch.teams);
+    S.sch.teams = order.filter(x => on.has(x));
+    renderSchedule();
+    saveSchTeams();
+  }
+
+  function schResizer(k) {
+    return el('span', { class: 'sch-rz', title: 'つかんで動かすと幅を変えられます（2回続けて押すと元の幅）',
+      onclick: ev => ev.stopPropagation(),
+      ondblclick: ev => { ev.stopPropagation(); delete S.sch.widths[k]; renderSchedule(); saveSchWidths(); },
+      onpointerdown: ev => {
+        if (ev.button > 0) return;
+        ev.preventDefault(); ev.stopPropagation();
+        const h = ev.currentTarget;
+        const x0 = ev.clientX, w0 = schWidth(k);
+        const table0 = h.closest('table');
+        const tw0 = table0 ? table0.offsetWidth : 0;
+        S.schResizing = true;
+        h.classList.add('on');
+        document.body.classList.add('col-resizing');
+
+        const move = e => {
+          const w = Math.max(50, Math.min(900, Math.round(w0 + e.clientX - x0)));
+          S.sch.widths[k] = w;
+          const table = $('schGrid').querySelector('table.sch-table');
+          const col = table && table.querySelector(`col[data-k="${k}"]`);
+          if (col) { col.style.width = w + 'px'; table.style.width = (tw0 + w - w0) + 'px'; }
+        };
+        const up = () => {
+          S.schResizing = false;
+          h.classList.remove('on');
+          document.body.classList.remove('col-resizing');
+          window.removeEventListener('pointermove', move, true);
+          window.removeEventListener('pointerup', up, true);
+          window.removeEventListener('pointercancel', up, true);
+          window.removeEventListener('blur', up);
+          if (S.sch.widths[k] !== w0) saveSchWidths();
+        };
+        window.addEventListener('pointermove', move, true);
+        window.addEventListener('pointerup', up, true);
+        window.addEventListener('pointercancel', up, true);
+        window.addEventListener('blur', up);
+      } });
+  }
+
+  function saveSchWidths() {
+    clearTimeout(S.schWidT);
+    S.schWidT = setTimeout(() => { if (S.boot.me.email) run('saveScheduleWidths', S.sch.widths).catch(() => {}); }, 1200);
+  }
+
+  function printSchedule() {
+    document.body.classList.add('print-sched');
+    const done = () => { document.body.classList.remove('print-sched'); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    setTimeout(() => window.print(), 50);
+  }
+
+  function openTeamPlanDialog(k, gid) {
+    const t = S.themeById.get(gid);
+    const can = canEditMs([gid]);
+    const f = fmtDate(k);
+    S.tpEdit = { k, gid };
+    $('tpTitle').textContent = `${f.text}（${f.wd}） ${t ? t.name : ''}`;
+    $('tpText').value = S.tpMap.get(k + '|' + gid) || '';
+    $('tpText').disabled = !can;
+    $('tpHint').textContent = can ? 'その日にすること。日ごとの画面の、この班の見出しの下にも出ます。' : 'この班の予定は、この班の部員と先生が書けます。';
+    const list = (S.boot.milestones || []).filter(x => x.due === k && x.themeIds.includes(gid));
+    fillKids($('tpMs'), ...list.map(x => el('div', { class: 'tp-ms' },
+      el('span', { class: 'sch-ms' + (x.state === '完了' ? ' done' : '') }, `◆ ${x.kind}：${x.title}`), msPill(x, S.boot.today, false),
+      can ? el('button', { type: 'button', class: 'linkbtn', onclick: () => { $('tpDialog').close(); openMilestoneDialog(x); } }, '直す') : null)),
+      can ? el('button', { type: 'button', class: 'linkbtn', onclick: () => { $('tpDialog').close(); openMilestoneDialog(null, { themeIds: [gid], due: k }); } }, '＋ この日の締切・目標を足す') : null,
+      !list.length && !can ? el('p', { class: 'hint' }, 'この日の締切・目標はありません。') : null);
+    $('tpSave').hidden = !can;
+    $('tpErr').textContent = '';
+    $('tpDialog').showModal();
+  }
+
+  function redrawPlans() {
+    if (S.view === 'plan' && S.sch && S.sch.view === 'grid') renderSchedule();
+    if (S.view === 'day' && S.day) renderDay();
+  }
+
+  function schPending() { return S.schPend || (S.schPend = new Map()); }
+
+  function saveTeamPlanDialog() {
+    const { k, gid } = S.tpEdit;
+    const key = k + '|' + gid;
+    const raw = $('tpText').value;
+    const text = raw.replace(/\r\n/g, '\n').trim();
+    const old = S.tpMap.get(key) || '';
+    $('tpDialog').close();
+    if (text === old) return;
+    const pend = schPending();
+    const seq = (pend.get(key) || 0) + 1;
+    pend.set(key, seq);
+    if (text) S.tpMap.set(key, text); else S.tpMap.delete(key);
+    redrawPlans();
+    bgRun(run('saveTeamPlan', k, gid, raw)).then(list => {
+      if (pend.get(key) !== seq) return; // あとから同じ欄を保存したときは、そちらにまかせる
+      pend.delete(key);
+
+      const keep = [...pend.keys()].filter(x => x.includes('|')).map(x => [x, S.tpMap.get(x)]);
+      setTeamPlans(list);
+      keep.forEach(([x, v]) => { if (v) S.tpMap.set(x, v); else S.tpMap.delete(x); });
+      redrawPlans();
+      toast('班の予定を保存しました');
+    }).catch(err => {
+      if (pend.get(key) !== seq) return;
+      pend.delete(key);
+      if (old) S.tpMap.set(key, old); else S.tpMap.delete(key);
+      redrawPlans();
+      toast('班の予定を保存できませんでした：' + String(err.message || err), 'もう一度書く', () => { openTeamPlanDialog(k, gid); $('tpText').value = raw; });
+    });
+  }
+
+  function teamPlanStrip(gid) {
+    if (!S.tpMap || !S.themeById.has(gid)) return null;
+    const k = S.dateKey;
+    const text = S.tpMap.get(k + '|' + gid) || '';
+    const can = canEditMs([gid]);
+    if (!text && !can) return null;
+    return el('div', { class: 'tp-strip' + (text ? '' : ' empty') },
+      el('span', { class: 'tp-l' }, '📅 この日の班の予定'),
+      el('div', { class: 'tp-t' }, text || 'まだありません',
+        S.schPend && S.schPend.has(k + '|' + gid) ? el('span', { class: 'sch-saving' }, ' 保存中…') : null),
+      can ? el('button', { type: 'button', class: 'linkbtn', onclick: () => openTeamPlanDialog(k, gid) }, text ? '直す' : '＋ 書く') : null);
+  }
+
+  function openAnnualDialog(k) {
+    if (!(S.boot.links || {}).schedule) {
+      alert('活動予定表（年間予定）がまだつながっていないので、ここからは直せません。ハコ日誌DB のメニュー「初期設定」で、活動予定表を作るか、今あるものをつないでください。');
+      return;
+    }
+    const d = S.calMap.get(k) || {};
+    const f = fmtDate(k);
+    S.adEdit = k;
+    $('adTitle').textContent = `${f.text}（${f.wd}）の活動と行事`;
+    const [n1, n2] = S.boot.eventNames || ['行事1', '行事2'];
+    $('adEvL').textContent = n1;
+    $('adEv2L').textContent = n2;
+    $('adEv').value = d.event || '';
+    $('adEv2').value = d.event2 || '';
+
+    const cur = String(d.plan || '').trim().replace(/^[〇◯]$/, '○').replace(/^[xXｘＸ✕✖]$/, '×');
+    const choices = SCH_PLAN_BASE.slice();
+    if (cur && !choices.includes(cur)) choices.push(cur);
+    const label = v => v === '' ? '（空欄）平日のふだんの活動' : v === '×' ? '× 活動なし'
+      : `${v}（${/[○〇◯]/.test(v) ? '午前' : /△/.test(v) ? '午後' : /◎/.test(v) ? '一日' : '今の書き方'}）`;
+    $('adPlan').replaceChildren(...choices.map(v => el('option', { value: v }, label(v))));
+    $('adPlan').value = cur;
+    $('adTime').value = d.time || '';
+    $('adPlace').value = d.place || '';
+    $('adNote').value = d.note || '';
+    $('adErr').textContent = '';
+    $('adSave').disabled = false;
+    $('adSave').textContent = '年間予定に保存';
+    $('adDialog').showModal();
+  }
+
+  function saveAnnualDialog() {
+    const k = S.adEdit;
+    const p = { date: k, event: $('adEv').value, event2: $('adEv2').value, plan: $('adPlan').value,
+      time: $('adTime').value, place: $('adPlace').value, note: $('adNote').value };
+    $('adDialog').close();
+    const cal = S.boot.calendar || (S.boot.calendar = []);
+    let d = cal.find(x => x.date === k);
+    const before = d ? Object.assign({}, d) : null;
+    if (!d) { d = { date: k, active: false }; cal.push(d); }
+    ['event', 'event2', 'plan', 'time', 'place', 'note'].forEach(f => { d[f] = String(p[f] || '').trim(); });
+    setCalendar();
+    const pend = schPending();
+    const seq = (pend.get(k) || 0) + 1;
+    pend.set(k, seq);
+    redrawPlans();
+    bgRun(run('saveAnnualDay', p)).then(res => {
+      if (pend.get(k) !== seq) return;
+      pend.delete(k);
+
+      const keep = [...pend.keys()].filter(x => !x.includes('|')).map(x => S.calMap.get(x)).filter(Boolean);
+      setCalendar(res.calendar, res.days);
+      if (keep.length) {
+        keep.forEach(o => { const i = S.boot.calendar.findIndex(x => x.date === o.date); if (i >= 0) S.boot.calendar[i] = o; });
+        setCalendar();
+      }
+      redrawPlans();
+      toast('年間予定に保存し、活動日に反映しました');
+    }).catch(err => {
+      if (pend.get(k) !== seq) return;
+      pend.delete(k);
+      const i = cal.indexOf(d);
+      if (before) Object.assign(d, before); else if (i >= 0) cal.splice(i, 1);
+      setCalendar();
+      redrawPlans();
+      toast('年間予定に保存できませんでした：' + String(err.message || err), 'もう一度', () => {
+        openAnnualDialog(k);
+        $('adEv').value = p.event; $('adEv2').value = p.event2; $('adTime').value = p.time; $('adPlace').value = p.place; $('adNote').value = p.note;
+        if ([...$('adPlan').options].some(o => o.value === p.plan)) $('adPlan').value = p.plan;
+      });
+    });
+  }
+
+  function openImportDialog() {
+    if (!(S.boot.links || {}).schedule) {
+      alert('活動予定表（年間予定）がまだつながっていないので、取り込めません。ハコ日誌DB のメニュー「初期設定」で、活動予定表をつないでください。');
+      return;
+    }
+    $('imBody').replaceChildren(el('p', { class: 'hint' }, '年間予定を読んでいます…'));
+    $('imRun').hidden = true;
+    $('imErr').textContent = '';
+    $('imDialog').showModal();
+    run('previewScheduleImport').then(pv => {
+      S.imPreview = pv;
+
+      const [ty, tm] = S.boot.today.split('-').map(Number);
+      const fy = tm >= 4 ? ty : ty - 1;
+      S.imMonths = Array.from({ length: 12 }, (_, i) => monthKeyAdd(`${fy}-04`, i));
+      S.imFrom = S.imMonths[0];
+      S.imTo = S.imMonths[11];
+      S.imSel = {};
+      pv.cols.forEach(c => { S.imSel[c.col] = c.themeId || ''; });
+      S.imSplit = true;
+      renderImport();
+      $('imRun').hidden = false;
+    }).catch(err => { $('imBody').replaceChildren(); $('imErr').textContent = String(err.message || err); });
+  }
+
+  function renderImport() {
+    const pv = S.imPreview;
+    const from = S.imFrom + '-01', to = monthKeyAdd(S.imTo, 1) + '-01';
+    const inR = d => d >= from && d < to;
+    const mLabel = ym => `${Number(ym.slice(5))}月`;
+    const dayLabel = d => `${mdKey(d)}（${fmtDate(d).wd}）`;
+    const byMonth = list => {
+      const m = new Map();
+      list.forEach(x => { const k = x.date.slice(0, 7); m.set(k, (m.get(k) || 0) + 1); });
+      return [...m].map(([k, n]) => `${mLabel(k)} ${n}`).join('・');
+    };
+    const monthSel = (val, onPick) => el('select', { onchange: ev => { onPick(ev.target.value); renderImport(); } },
+      ...S.imMonths.map(ym => el('option', { value: ym, selected: ym === val }, `${ym.slice(0, 4)}年${mLabel(ym)}`)));
+    const opt = sel => [el('option', { value: '' }, '取り込まない')].concat(pv.themes.map(t => el('option', { value: t.id, selected: t.id === sel }, t.name)));
+    const details = (list, fmt) => list.length ? el('details', { class: 'im-details' }, el('summary', {}, `中身を見る（${list.length}件）`),
+      el('ul', {}, ...list.map(x => el('li', {}, el('span', { class: 'im-date' }, dayLabel(x.date)), fmt(x))))) : null;
+    const plans = pv.dayPlans.filter(x => inR(x.date));
+    fillKids($('imBody'),
+      el('div', { class: 'im-range' }, el('b', {}, '取り込む月：'),
+        monthSel(S.imFrom, v => { S.imFrom = v; if (S.imTo < v) S.imTo = v; }), ' から ',
+        monthSel(S.imTo, v => { S.imTo = v; if (S.imFrom > v) S.imFrom = v; }), ' まで',
+        el('button', { type: 'button', class: 'linkbtn', onclick: () => { S.imFrom = S.boot.today.slice(0, 7); S.imTo = S.imMonths[11]; renderImport(); } }, '今月から'),
+        el('button', { type: 'button', class: 'linkbtn', onclick: () => { S.imFrom = S.imMonths[0]; S.imTo = S.imMonths[11]; renderImport(); } }, '1年分')),
+      el('p', { class: 'hint' }, '下の日数と中身は、選んだ月の分だけです。取り込むのも、この月の分だけです。'),
+      el('h3', {}, '1. 年間予定の班の列（J列から）'),
+      pv.cols.length ? el('table', { class: 'im-table' },
+        el('thead', {}, el('tr', {}, ...['列の見出し', '書いてある日', '月ごと', '入れる班'].map(h => el('th', {}, h)))),
+        el('tbody', {}, ...pv.cols.flatMap(c => {
+          const list = c.items.filter(x => inR(x.date));
+          return [el('tr', {},
+            el('td', {}, c.header || '（見出しなし）'), el('td', {}, `${list.length}日`), el('td', { class: 'hint' }, byMonth(list) || '—'),
+            el('td', {}, el('select', { 'data-col': c.col, onchange: ev => { S.imSel[c.col] = ev.target.value; } }, ...opt(S.imSel[c.col])))),
+            list.length ? el('tr', { class: 'im-sub' }, el('td', { colspan: 4 }, details(list, x => x.text))) : null];
+        }).filter(Boolean)))
+        : el('p', { class: 'hint' }, 'J列から先に、班の列はありませんでした。'),
+      el('h3', {}, '2. 全体の予定の「班名：…」の行'),
+      plans.length ? el('label', { class: 'im-split' }, el('input', { type: 'checkbox', id: 'imSplit', checked: S.imSplit, onchange: ev => { S.imSplit = ev.target.checked; } }),
+        ` ${new Set(plans.map(x => x.date)).size}日分・${plans.length}行を、班の予定に分けて移す（班名のない行は全体の予定に残す）`) : el('p', { class: 'hint' }, 'この月には、班名の付いた行はありませんでした。'),
+      plans.length ? el('p', { class: 'hint' }, byMonth(plans)) : null,
+      details(plans, x => `→ ${(S.themeById.get(x.themeId) || {}).name || ''}：${x.text}`),
+      el('p', { class: 'hint' }, '同じ日・同じ班にもう書いてあるときは、下に足します。同じ日・同じ名前の締切・目標がある文は入れません。年間予定の班の列は消しません（記録として残ります）。'));
+  }
+
+  function runImport() {
+    const map = {};
+    $('imBody').querySelectorAll('select[data-col]').forEach(s => { if (s.value) map[s.dataset.col] = s.value; });
+    const split = !!($('imSplit') && $('imSplit').checked);
+    if (!Object.keys(map).length && !split) { $('imErr').textContent = '取り込むものを選んでください'; return; }
+    const ym = v => `${v.slice(0, 4)}年${Number(v.slice(5))}月`;
+    if (!confirm(`${ym(S.imFrom)}から${ym(S.imTo)}までの分を、班の予定に取り込みます。よろしいですか？`)) return;
+    $('imRun').disabled = true;
+    const from = S.imFrom + '-01', to = addDaysKey(monthKeyAdd(S.imTo, 1) + '-01', -1);
+    run('importSchedule', { map, splitDayPlans: split, from, to }).then(res => {
+      $('imRun').disabled = false;
+      setTeamPlans(res.teamPlans);
+      $('imDialog').close();
+      renderSchedule();
+      if (split) refreshDay();
+      toast(`取り込みました（年間予定から ${res.fromCols}件・全体の予定から ${res.fromPlans}行）`);
+    }).catch(err => { $('imRun').disabled = false; $('imErr').textContent = String(err.message || err); });
   }
 
   const LOAD_DAYS = 14;      // 割り振りの目安は「この先2週間」
@@ -6220,14 +7419,26 @@ function saveAppSettings(s) {
       if (hours === '' ? a : (!a || Number(hours) !== was || memo !== a.memo)) rows.push({ date: k, hours: hours === '' ? '' : Number(hours), memo });
     });
     if (!rows.length) { $('avDialog').close(); return; }
-    $('avSave').disabled = true;
-    run('saveAvail', id, rows).then(list => {
-      $('avSave').disabled = false;
+
+    const before = (S.boot.avail || []).slice();
+    const keyOf = a => a.memberId + '|' + a.date;
+    const next = new Map(before.map(a => [keyOf(a), a]));
+    rows.forEach(r => {
+      const k = id + '|' + r.date;
+      if (r.hours === '') next.delete(k); else next.set(k, Object.assign({}, next.get(k) || {}, { memberId: id, date: r.date, hours: r.hours, memo: r.memo }));
+    });
+    setAvail([...next.values()]);
+    $('avDialog').close();
+    rerenderTasks();
+    bgRun(run('saveAvail', id, rows)).then(list => {
       setAvail(list);
-      $('avDialog').close();
       rerenderTasks();
       toast('都合を保存しました。負荷と終了見込みに入ります');
-    }).catch(err => { $('avSave').disabled = false; $('avErr').textContent = String(err.message || err); });
+    }).catch(err => {
+      setAvail(before);
+      rerenderTasks();
+      bgFail(err, $('avDialog'), 'avErr', '都合');
+    });
   }
 
   function dialogShare(n) {
@@ -6541,6 +7752,7 @@ function saveAppSettings(s) {
     const me = S.boot.me;
 
     if (t) t = (S.boot.tasks || []).find(x => x.id === t.id) || t;
+    if (t && t._saving && S.tkPend) { toast('保存しています。少し待ってから開いてください'); return; }
     S.tkEditing = t;
     const work = !t || t.canWork;
     $('tkTitleH').textContent = t ? 'タスク' : 'タスクを足す';
@@ -6591,34 +7803,66 @@ function saveAppSettings(s) {
     const warns = whoWarnings(p.assignees, p.assignees.filter(id => !(t ? t.assignees : []).includes(id)));
     if (warns.length && !confirm(`⚠ ${warns.join('\n⚠ ')}\n\nほかの人と分けることも考えてください。このまま保存しますか？`)) return;
     const newState = t && $('tkFState').value !== t.state ? $('tkFState').value : '';
-    $('tkSave').disabled = true;
-    run('saveTask', p).then(res => {
+
+    const before = (S.boot.tasks || []).slice();
+    if (t) {
+      const cur = before.find(x => x.id === t.id);
+      if (cur) {
+        const i = before.indexOf(cur);
+        const nx = Object.assign({}, cur, { title: p.title, cond: p.cond, priority: p.priority, est: p.est === '' ? '' : Number(p.est),
+          due: p.due, msId: p.msId, themeId: p.themeId, _saving: true }, newState ? { state: newState } : {});
+        S.boot.tasks = before.slice(0, i).concat(nx, before.slice(i + 1));
+        setTasks();
+      }
+    }
+    $('tkDialog').close();
+    rerenderTasks();
+    S.tkPend = (S.tkPend || 0) + 1;
+    bgRun(run('saveTask', p).then(res => {
+      if (newState) return run('setTaskState', t.id, newState);
+      return res;
+    })).then(res => {
+      S.tkPend--;
       setTasks(res.tasks);
-      if (newState) return run('setTaskState', t.id, newState).then(r2 => setTasks(r2.tasks));
-    }).then(() => {
-      $('tkSave').disabled = false;
-      $('tkDialog').close();
       rerenderTasks();
-      toast(t ? '保存しました' : 'タスクを足しました');
-    }).catch(err => { $('tkSave').disabled = false; $('tkErr').textContent = String(err.message || err); });
+      toast(t ? 'タスクを保存しました' : 'タスクを足しました');
+    }).catch(err => {
+      S.tkPend--;
+      S.boot.tasks = before;
+      setTasks();
+      rerenderTasks();
+      bgFail(err, $('tkDialog'), 'tkErr', 'タスク');
+    });
   }
 
   function deleteTaskFromDialog() {
     const t = S.tkEditing;
     if (!t || !confirm(`「${t.title}」を削除しますか？（履歴は残ります。終わらなかったときは「中止」にもできます）`)) return;
-    run('deleteTask', t.id).then(res => {
+    const before = (S.boot.tasks || []).slice();
+    S.boot.tasks = before.filter(x => x.id !== t.id);
+    setTasks();
+    $('tkDialog').close();
+    rerenderTasks();
+    S.tkPend = (S.tkPend || 0) + 1;
+    bgRun(run('deleteTask', t.id)).then(res => {
+      S.tkPend--;
       setTasks(res.tasks);
-      $('tkDialog').close();
       rerenderTasks();
       toast('削除しました');
-    }).catch(err => { $('tkErr').textContent = String(err.message || err); });
+    }).catch(err => {
+      S.tkPend--;
+      S.boot.tasks = before;
+      setTasks();
+      rerenderTasks();
+      toast('削除できませんでした：' + String(err.message || err));
+    });
   }
 
   function loadTaskHistory() {
     const t = S.tkEditing;
     if (!t) return;
-    $('tkHistory').replaceChildren(el('p', { class: 'hint' }, '読み込み中…'));
-    run('getTaskHistory', t.id).then(list => {
+    if (!MEMO.has('th:' + t.id)) $('tkHistory').replaceChildren(el('p', { class: 'hint' }, '読み込み中…'));
+    memoLoad('th:' + t.id, () => run('getTaskHistory', t.id), list => {
       if (S.tkEditing !== t) return;
       const line = h => {
         const what = h.action === '作成' ? `作成「${h.after}」`

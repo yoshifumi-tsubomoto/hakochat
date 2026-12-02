@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/11/30 17:59:00 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/12/2 15:41:44 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const SHEET = {
@@ -19,6 +19,7 @@ const SHEET = {
   TASKTIME: 'タスク実績',
   HIDDEN: '非表示',
   AVAIL: '都合',
+  TEAMPLAN: '班の予定',
 };
 
 const HEADERS = {
@@ -44,6 +45,8 @@ const HEADERS = {
   [SHEET.HIDDEN]: ['メール', '種類', 'ID', '隠した日時'],
 
   [SHEET.AVAIL]: ['日付', '部員ID', '使える時間', 'メモ', '更新者', '更新日時'],
+
+  [SHEET.TEAMPLAN]: ['日付', 'テーマID', '予定', '更新者', '更新日時'],
   [SHEET.TASKTIME]: ['日付', '部員ID', 'タスクID', '時間', 'メモ', '更新日時'],
   [SHEET.TASKNOTIF]: ['知らせID', '日時', '宛先', '種類', 'タスクID', '本文', '差出人', '既読日時'],
 };
@@ -1131,24 +1134,8 @@ function getBootstrap() {
   const memberThemes = readBelongMap_(students, themes);
 
   const logRows = readLog_();
-  const logDates = new Set(logRows.map(r => r.date));
-  const days = readTable_(SHEET.DAYS)
-    .filter(d => d['日付'] instanceof Date && (d['活動'] === true || logDates.has(dkey_(d['日付']))))
-    .map(d => {
-      const v = Object.values(d); // 行事の列は見出しの名前（学校名など）によらず、位置（G列＝行事1）で読む
-      return {
-        date: dkey_(d['日付']),
-        wd: String(d['曜']),
-        holiday: d['休日'] === true,
-        active: d['活動'] === true,
-        plan: String(d['活動予定']),
-        time: String(d['時間']),
-        place: String(d['活動場所']),
-        event: String(v[6] || ''),
-        note: String(d['備考'] || ''),
-      };
-    })
-    .sort((a, b) => a.date < b.date ? -1 : 1);
+  const calendar = calendarDays_(); // 活動のない日も含めた全部の日（班の予定表）
+  const days = bootDays_(logRows, calendar);
 
   const names = {};
   allMembers.filter(m => m['区分'] !== '教員').forEach(m => { names[String(m['部員ID'])] = normalizeName(m['氏名']); });
@@ -1181,9 +1168,20 @@ function getBootstrap() {
     themes,
     memberThemes,
     days,
+    calendar,
+    teamPlans: teamPlansView_(),            // 班の予定（その日にすること）
+    scheduleTeams: myScheduleTeams_(me.email), // 班の予定表に並べる班（null＝まだ選んでいない）
+    scheduleWidths: myScheduleWidths_(me.email), // 班の予定表の列の幅
+    scheduleOrder: myScheduleOrder_(me.email),   // 班の予定表のチップの並び（null＝テーマの表示順）
+    eventNames: eventNames_(cfg),           // 行事の列の名前（行事1・行事2）
     today: dkey_(new Date()),
     attendOptions: ATTEND_OPTIONS,
   };
+}
+
+function bootDays_(logRows, calendar) {
+  const logDates = new Set((logRows || readLog_()).map(r => r.date));
+  return (calendar || calendarDays_()).filter(d => d.active || logDates.has(d.date));
 }
 
 function scheduleLink_(cfg) {
@@ -1243,6 +1241,7 @@ function getDay(dateKey) {
     notifs: cm.notifs,
     tasks: getTasks(),              // 30秒ごとの読み込みで、タスクと知らせも新しくする
     taskNotifs: taskNotifs_(me_().email),
+    teamPlans: teamPlansView_(),    // 班の予定もほかの人が書き換えるので一緒に新しくする
   };
 }
 
@@ -1774,6 +1773,337 @@ function hideMilestone(id, on) {
     lock.releaseLock();
   }
   return myHiddenMs_(me.email);
+}
+
+function calendarDays_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.DAYS);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return readTable_(SHEET.DAYS)
+    .filter(d => d['日付'] instanceof Date)
+    .map(d => {
+      const v = Object.values(d); // 行事の列は見出しの名前によらず、位置（G列＝行事1、H列＝行事2）で読む
+      return {
+        date: dkey_(d['日付']),
+        wd: String(d['曜']),
+        holiday: d['休日'] === true,
+        active: d['活動'] === true,
+        plan: String(d['活動予定']),
+        time: String(d['時間']),
+        place: String(d['活動場所']),
+        event: String(v[6] || ''),
+        event2: String(v[7] || ''),
+        note: String(d['備考'] || ''),
+      };
+    })
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+}
+
+function readTeamPlans_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TEAMPLAN);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues().map((r, i) => ({
+    row: i + 2, date: r[0] instanceof Date ? dkey_(r[0]) : '', themeId: String(r[1] || '').trim(), text: String(r[2] || ''),
+  })).filter(p => p.date && p.themeId);
+}
+
+function teamPlansView_() {
+  return readTeamPlans_().filter(p => p.text.trim()).map(p => ({ date: p.date, themeId: p.themeId, text: p.text }));
+}
+
+function saveTeamPlan(date, themeId, text) {
+  const me = me_();
+  if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
+  parseKey_(String(date));
+  themeId = String(themeId || '');
+  if (!themeId || themeId === MS_ALL || !listThemes_().some(t => t.id === themeId)) throw new Error('班が見つかりません。');
+  if (!canEditMilestone_(me, [themeId])) throw new Error('この班の予定は、この班の部員と先生だけが書けます。');
+  text = String(text == null ? '' : text).replace(/\r\n/g, '\n').trim().slice(0, 1000);
+  if (/^[=+\-@]/.test(text)) text = "'" + text;
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    writeTeamPlan_(String(date), themeId, text, me.email);
+  } finally {
+    lock.releaseLock();
+  }
+  return teamPlansView_();
+}
+
+function writeTeamPlan_(date, themeId, text, email) {
+  const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TEAMPLAN, HEADERS[SHEET.TEAMPLAN]);
+  const hit = readTeamPlans_().find(p => p.date === date && p.themeId === themeId);
+  if (!text) {
+    if (hit) sh.deleteRow(hit.row);
+    return;
+  }
+  const row = hit ? hit.row : sh.getLastRow() + 1;
+  sh.getRange(row, 2, 1, 2).setNumberFormat('@');
+  sh.getRange(row, 1, 1, 5).setValues([[parseKey_(date), themeId, text, email, new Date()]]);
+  sh.getRange(row, 1).setNumberFormat('yyyy/mm/dd');
+  sh.getRange(row, 5).setNumberFormat('yyyy/mm/dd hh:mm');
+}
+
+function myPref_(email, kind) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.HIDDEN);
+  if (!sh || sh.getLastRow() < 2 || !email) return null;
+  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues()
+    .filter(r => String(r[0]).toLowerCase() === email && String(r[1]) === kind);
+  return rows.length ? String(rows[0][2]) : null;
+}
+
+function savePref_(kind, value) {
+  const me = me_();
+  if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.HIDDEN, HEADERS[SHEET.HIDDEN]);
+    const rows = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues() : [];
+    const i = rows.findIndex(r => String(r[0]).toLowerCase() === me.email && String(r[1]) === kind);
+    const row = i >= 0 ? i + 2 : sh.getLastRow() + 1;
+    sh.getRange(row, 1, 1, 3).setNumberFormat('@');
+    sh.getRange(row, 1, 1, 4).setValues([[me.email, kind, value, new Date()]]);
+    sh.getRange(row, 4).setNumberFormat('yyyy/mm/dd hh:mm');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function myScheduleTeams_(email) {
+  const v = myPref_(email, '並べる班');
+  return v == null ? null : v.split(',').filter(Boolean);
+}
+
+function saveScheduleTeams(ids) {
+  const known = new Set(listThemes_().map(t => t.id));
+  const list = (Array.isArray(ids) ? ids : []).map(String).filter(id => known.has(id)).slice(0, 30);
+  savePref_('並べる班', list.join(','));
+  return list;
+}
+
+function myScheduleOrder_(email) {
+  const v = myPref_(email, '班の並び');
+  return v == null ? null : v.split(',').filter(Boolean);
+}
+
+function saveScheduleOrder(ids) {
+  const known = new Set(listThemes_().map(t => t.id));
+  const list = (Array.isArray(ids) ? ids : []).map(String).filter(id => known.has(id)).slice(0, 200);
+  savePref_('班の並び', list.join(','));
+  return list;
+}
+
+function myScheduleWidths_(email) {
+  try { return JSON.parse(myPref_(email, '列の幅') || '{}'); } catch (e) { return {}; }
+}
+
+function saveScheduleWidths(widths) {
+  const out = {};
+  Object.keys(widths || {}).slice(0, 40).forEach(k => {
+    const w = Math.round(Number(widths[k]));
+    if (/^[\w-]{1,40}$/.test(k) && w >= 40 && w <= 1200) out[k] = w;
+  });
+  savePref_('列の幅', JSON.stringify(out));
+  return out;
+}
+
+function openAnnualSheet_(cfg) {
+  const id = String(cfg['予定表ID'] || '').trim();
+  if (!id) throw new Error('活動予定表（年間予定）がまだつながっていません。ハコ日誌DB のメニュー「初期設定」で、活動予定表を作るか、今あるものをつないでください。');
+  const ss = SpreadsheetApp.openById(id);
+  const name = String(cfg['予定シート名'] || '年間予定');
+  const sh = ss.getSheetByName(name);
+  if (!sh) throw new Error(`活動予定表に「${name}」シートがありません。`);
+  return sh;
+}
+
+function annualRowOf_(sh, key, nendo) {
+  if (sh.getLastRow() < 2) return 0;
+  const tz = sh.getParent().getSpreadsheetTimeZone();
+  const vals = sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues();
+  for (let i = 0; i < vals.length; i++) {
+    const a = vals[i][0];
+    let k = '';
+    if (a instanceof Date) k = Utilities.formatDate(a, tz, 'yyyy-MM-dd');
+    else { const d = makeDate_(nendo, Number(a), Number(vals[i][1])); if (d) k = dkey_(d); }
+    if (k === key) return i + 2;
+  }
+  return 0;
+}
+
+function saveAnnualDay(p) {
+  const me = me_();
+  if (!me.isTeacher) throw new Error('活動日と行事は、先生だけが直せます。');
+  const key = String(p && p.date || '');
+  parseKey_(key);
+  const clean = v => { let t = String(v == null ? '' : v).replace(/\r\n/g, '\n').trim().slice(0, 200); if (/^[=+\-@]/.test(t)) t = "'" + t; return t; };
+  const cfg = getConfig();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = openAnnualSheet_(cfg);
+    const row = annualRowOf_(sh, key, Number(cfg['年度']));
+    if (!row) throw new Error('年間予定にこの日の行が見つかりません（年度の範囲を確かめてください）。');
+    sh.getRange(row, 4, 1, 6).setValues([[clean(p.event), clean(p.event2), clean(p.plan), clean(p.time), clean(p.place), clean(p.note)]]);
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
+  const msg = syncActivityDays(true);
+  return { calendar: calendarDays_(), days: bootDays_(), message: msg };
+}
+
+const TEAM_COL_FIRST = 10; // 年間予定の J列から先が班の列
+
+function normTheme_(s) {
+  return String(s || '').replace(/[\s　]/g, '').replace(/班$/, '');
+}
+
+function guessTheme_(name, themes) {
+  const n = normTheme_(name);
+  if (!n) return '';
+  const hit = themes.find(t => normTheme_(t.name) === n) ||
+    themes.find(t => normTheme_(t.name).startsWith(n) || n.startsWith(normTheme_(t.name))) ||
+    (n.length >= 2 ? themes.find(t => normTheme_(t.name).includes(n) || n.includes(normTheme_(t.name))) : null);
+  return hit ? hit.id : '';
+}
+
+function previewScheduleImport() {
+  const me = me_();
+  if (!me.isTeacher) throw new Error('取り込みは先生だけができます。');
+  const cfg = getConfig();
+  const themes = listThemes_();
+  const sh = openAnnualSheet_(cfg);
+  const cols = [];
+  const lastCol = sh.getLastColumn();
+  if (lastCol >= TEAM_COL_FIRST && sh.getLastRow() > 1) {
+    const keys = annualDateKeys_(sh, cfg);
+    const head = sh.getRange(1, TEAM_COL_FIRST, 1, lastCol - TEAM_COL_FIRST + 1).getDisplayValues()[0];
+    const body = sh.getRange(2, TEAM_COL_FIRST, sh.getLastRow() - 1, lastCol - TEAM_COL_FIRST + 1).getDisplayValues();
+    head.forEach((h, j) => {
+
+      const items = [];
+      body.forEach((r, i) => { const t = String(r[j]).trim(); if (t && keys[i]) items.push({ date: keys[i], text: t.slice(0, 80) }); });
+      if (!String(h).trim() && !items.length) return;
+      cols.push({ col: TEAM_COL_FIRST + j, header: String(h).trim(), items, themeId: guessTheme_(h, themes) });
+    });
+  }
+  const split = splitDayPlans_(themes);
+  return {
+    cols,
+    themes: themes.map(t => ({ id: t.id, name: t.name })),
+    dayPlans: split.moves.map(m => ({ date: m.date, themeId: m.themeId, text: m.text.slice(0, 80) })),
+  };
+}
+
+function annualDateKeys_(sh, cfg) {
+  const n = sh.getLastRow() - 1;
+  if (n < 1) return [];
+  const nendo = Number(cfg['年度']);
+  const tz = sh.getParent().getSpreadsheetTimeZone();
+  return sh.getRange(2, 1, n, 2).getValues().map(r => {
+    const a = r[0];
+    if (a instanceof Date) return Utilities.formatDate(a, tz, 'yyyy-MM-dd');
+    const d = makeDate_(nendo, Number(a), Number(r[1]));
+    return d ? dkey_(d) : '';
+  });
+}
+
+function splitDayPlans_(themes) {
+  const moves = [], keep = new Map();
+  readDayPlans_().forEach((v, date) => {
+    const rest = [];
+    String(v.text || '').split(/\n/).forEach(line => {
+      const m = line.match(/^\s*[・\-]?\s*([^：:]{1,20})[：:]\s*(.+)$/);
+      const tid = m ? guessTheme_(m[1], themes) : '';
+      if (tid) moves.push({ date, themeId: tid, text: m[2].trim() });
+      else rest.push(line);
+    });
+    keep.set(date, { row: v.row, text: rest.join('\n').trim(), changed: rest.length !== String(v.text || '').split(/\n/).length });
+  });
+  return { moves, keep };
+}
+
+function importSchedule(p) {
+  const me = me_();
+  if (!me.isTeacher) throw new Error('取り込みは先生だけができます。');
+  const cfg = getConfig();
+  const themes = listThemes_();
+  const known = new Set(themes.map(t => t.id));
+  const ms = readMilestones_();
+  const add = new Map(); // 'date|themeId' -> [文]
+
+  const from = p && /^\d{4}-\d{2}-\d{2}$/.test(p.from || '') ? p.from : '';
+  const to = p && /^\d{4}-\d{2}-\d{2}$/.test(p.to || '') ? p.to : '';
+  const inRange = d => (!from || d >= from) && (!to || d <= to);
+  const push = (date, tid, text) => {
+    text = String(text || '').trim();
+    if (!text || !inRange(date)) return false;
+    if (ms.some(m => m.due === date && (m.themeIds.includes(tid)) && m.title.trim() === text)) return;
+    const k = date + '|' + tid;
+    if (!add.has(k)) add.set(k, []);
+    if (!add.get(k).includes(text)) add.get(k).push(text);
+    return true;
+  };
+  let fromCols = 0, fromPlans = 0;
+  const map = (p && p.map) || {};
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const cols = Object.keys(map).filter(c => known.has(String(map[c])));
+    if (cols.length) {
+      const sh = openAnnualSheet_(cfg);
+      const n = sh.getLastRow() - 1;
+      if (n > 0) {
+        const keys = annualDateKeys_(sh, cfg);
+        cols.forEach(c => {
+          const vals = sh.getRange(2, Number(c), n, 1).getDisplayValues();
+          vals.forEach((r, i) => {
+            if (!String(r[0]).trim() || !keys[i]) return;
+            if (push(keys[i], String(map[c]), r[0])) fromCols++;
+          });
+        });
+      }
+    }
+    if (p && p.splitDayPlans) {
+      const split = splitDayPlans_(themes);
+      split.moves.forEach(m => { if (push(m.date, m.themeId, m.text)) fromPlans++; });
+      const psh = SpreadsheetApp.getActive().getSheetByName(SHEET.PLAN);
+      split.keep.forEach((v, date) => {
+        if (v.changed && psh && inRange(date)) psh.getRange(v.row, 2).setNumberFormat('@').setValue(v.text);
+      });
+    }
+
+    const cur = new Map(readTeamPlans_().map(x => [x.date + '|' + x.themeId, x.text]));
+    const stamp = new Set();
+    add.forEach((texts, k) => {
+      const old = cur.get(k) || '';
+      const extra = texts.filter(t => !old.includes(t));
+      if (!extra.length) return;
+      cur.set(k, (old ? old + '\n' : '') + extra.join('\n'));
+      stamp.add(k);
+    });
+    const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TEAMPLAN, HEADERS[SHEET.TEAMPLAN]);
+    const old = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 5).getValues() : [];
+    const meta = new Map(old.filter(r => r[0] instanceof Date).map(r => [dkey_(r[0]) + '|' + String(r[1]), [r[3], r[4]]]));
+    const nowAt = new Date();
+    const rows = Array.from(cur.entries()).filter(([, t]) => String(t).trim()).sort((a, b) => (a[0] < b[0] ? -1 : 1))
+      .map(([k, t]) => {
+        const [d, tid] = k.split('|');
+        const m = stamp.has(k) ? [me.email, nowAt] : (meta.get(k) || ['', '']);
+        return [parseKey_(d), tid, t, m[0], m[1]];
+      });
+    if (old.length) sh.getRange(2, 1, old.length, 5).clearContent();
+    if (rows.length) {
+      sh.getRange(2, 2, rows.length, 2).setNumberFormat('@');
+      sh.getRange(2, 1, rows.length, 5).setValues(rows);
+      sh.getRange(2, 1, rows.length, 1).setNumberFormat('yyyy/mm/dd');
+      sh.getRange(2, 5, rows.length, 1).setNumberFormat('yyyy/mm/dd hh:mm');
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  return { teamPlans: teamPlansView_(), fromCols, fromPlans };
 }
 
 const THEME_COLS = 8; // テーマID・テーマ名・状態・表示順・色・開始日・終了日・メモ
