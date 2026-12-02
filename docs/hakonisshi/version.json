@@ -1,7 +1,14 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "url": "https://github.com/yoshifumi-tsubomoto/hakochat/blob/main/hakonisshi/guide/05-koushin.md",
   "history": [
+    {
+      "version": "1.4.1",
+      "date": "2026-12-02",
+      "notes": [
+        "班の予定表で何かを保存したり、班を選び直したりすると、表がいちばん上（4月1日や月のはじめ）まで戻ってしまっていたのを直しました。見ていた位置のままになります"
+      ]
+    },
     {
       "version": "1.4.0",
       "date": "2026-12-02",

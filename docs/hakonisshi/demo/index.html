@@ -4247,6 +4247,15 @@ function saveAppSettings(s) {
 
   const CHANGELOG = [
     {
+      "v": "1.4.1",
+      "date": "2026-12-02",
+      "items": [
+        {
+          "text": "班の予定表で何かを保存したり、班を選び直したりすると、表がいちばん上（4月1日や月のはじめ）まで戻ってしまっていたのを直しました。見ていた位置のままになります"
+        }
+      ]
+    },
+    {
       "v": "1.4.0",
       "date": "2026-12-02",
       "items": [
@@ -6729,6 +6738,11 @@ function saveAppSettings(s) {
     const me = S.boot.me;
     const today = S.boot.today;
     const [from, to] = schRange();
+
+    const oldWrap = $('schGrid').querySelector('.sch-wrap');
+    const rangeKey = from + '|' + to + '|' + S.sch.activeOnly;
+    const keep = oldWrap && S.sch.rangeKey === rangeKey ? { t: oldWrap.scrollTop, l: oldWrap.scrollLeft, y: window.scrollY } : null;
+    S.sch.rangeKey = rangeKey;
     const [y, m] = S.sch.month.split('-').map(Number);
     const fy = m >= 4 ? y : y - 1;
     const isMonth = S.sch.mode === 'month';
@@ -6824,6 +6838,13 @@ function saveAppSettings(s) {
       teams.length ? el('p', { class: 'hint sch-tip' }, '列の順番は、班の見出しの ⠿ をつかんで動かすか、◀ ▶ で変えられます。列の幅は、見出しの右の端をつかんで変えられます（2回続けて押すと元の幅）。') : null,
       !teams.length ? el('p', { class: 'hint' }, '上の「並べる班」で、見たい班を選んでください。') : null,
       !rows.length ? el('div', { class: 'empty-box' }, 'この期間に活動日はありません') : null);
+    if (keep) {
+      const wrap = $('schGrid').querySelector('.sch-wrap');
+      if (wrap) { wrap.scrollTop = keep.t; wrap.scrollLeft = keep.l; }
+      if (window.scrollY !== keep.y) window.scrollTo(window.scrollX, keep.y);
+      S.sch.scrolled = true;
+      return;
+    }
 
     if (!S.sch.scrolled) {
       S.sch.scrolled = true;
