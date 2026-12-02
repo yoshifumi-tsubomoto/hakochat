@@ -6,9 +6,9 @@
 
 ## 見る・試す
 
-- 紹介ページ：https://yoshifumi-tsubomoto.github.io/hakochat/
+- 紹介ページ：https://yoshifumi-tsubomoto.github.io/apps/hakochat/
 - **体験版**（ログイン不要。見本のデータで、画面を触れます）：https://yoshifumi-tsubomoto.github.io/hakochat/demo/
-- ハコ日誌の紹介と体験版：https://yoshifumi-tsubomoto.github.io/hakochat/hakonisshi/
+- ハコ日誌の紹介：https://yoshifumi-tsubomoto.github.io/apps/hakonisshi/ （体験版：https://yoshifumi-tsubomoto.github.io/hakochat/hakonisshi/demo/）
 
 ## しくみ
 
@@ -54,6 +54,8 @@ GitHub（プログラムを配るだけ）
 ## 新しい版が出たら
 
 管理者の画面の左下に、版の番号と「🆕 新しい版があります」が出ます。変更点を確かめて、[更新のしかた](guide/05-koushin.md) のとおり、ファイルを貼り替えてください。Google Apps Script のしくみ上、自動では更新されません。
+
+版ごとの変わったことは [Releases](https://github.com/yoshifumi-tsubomoto/hakochat/releases) にあります。ハコチャットは「v1.0.0」、ハコ日誌は「hakonisshi-v1.4.1」のような名前です。
 
 ## 要望・不具合の連絡
 
