@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/12/2 15:59:32 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/12/2 21:06:48 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const SHEET = {
@@ -421,6 +421,8 @@ function hasAutoSync_() {
 
 function syncActivityDaysAuto() {
   syncActivityDays('auto');
+
+  try { syncChatAbsence_(); } catch (e) { Logger.log('ハコチャットの欠席連絡を読めませんでした：' + (e && e.message)); }
 }
 
 function syncActivityDaysNightly() {
@@ -1163,7 +1165,7 @@ function getBootstrap() {
     availHours: availHours_(cfg),   // 活動日1日あたりの使える時間（平日・休日）
     absent: futureAbsent_(logRows), // これからの日の欠席
     taskAssignAll: String(cfg['担当を変えられる人'] || '全員').trim() !== 'リーダーと先生', // タスクの担当をだれでも変えられるか
-    appSettings: getAppSettings_(),
+    appSettings: me.isTeacher ? Object.assign(getAppSettings_(), teacherAppSettings_()) : getAppSettings_(),
     appUrl: ScriptApp.getService().getUrl() || '', // 「この日のリンク」用（CHATなどに貼る）
     themes,
     memberThemes,
@@ -2829,6 +2831,129 @@ function aiJournal(themeId) {
   };
 }
 
+const CHAT_ABS_BY = 'ハコチャット'; // 都合シートの「更新者」。この行だけを自動で書き換える
+const CHAT_ABS_MEMO = { 欠席: 'ハコチャットの欠席連絡（欠席）', 遅刻: 'ハコチャットの欠席連絡（遅刻）', 早退: 'ハコチャットの欠席連絡（早退）' };
+
+function chatDataId_() {
+  return PropertiesService.getScriptProperties().getProperty('CHAT_DATA_ID') || '';
+}
+
+function checkChatData_(url) {
+  const s = String(url || '').trim();
+  const m = s.match(/\/d\/([\w-]{20,})/) || s.match(/^([\w-]{20,})$/);
+  if (!m) throw new Error('ハコチャットのデータのスプレッドシートの URL（https://docs.google.com/spreadsheets/d/… の形）を貼ってください。');
+  let ss;
+  try { ss = SpreadsheetApp.openById(m[1]); } catch (e) {
+    throw new Error('そのスプレッドシートを開けませんでした。ハコチャットを公開した先生のアカウントで、このアプリも公開しているか確かめてください。');
+  }
+  const posts = ss.getSheetByName('投稿');
+  const head = posts && posts.getLastColumn() ? posts.getRange(1, 1, 1, posts.getLastColumn()).getValues()[0].map(String) : [];
+  if (!head.includes('欠席：生徒ID') || !head.includes('欠席：日付')) throw new Error('そのスプレッドシートには、ハコチャットの欠席連絡（「投稿」シートの「欠席：日付」の列）が見つかりません。ハコチャットの左下の「データのスプレッドシート」から開いた URL を貼ってください。');
+  return m[1];
+}
+
+function readByHeader_(sh) {
+  if (!sh || sh.getLastRow() < 2) return [];
+  const v = sh.getDataRange().getValues();
+  const head = v[0].map(h => String(h).trim());
+  return v.slice(1).map(r => { const o = {}; head.forEach((h, i) => { o[h] = r[i]; }); return o; });
+}
+
+function syncChatAbsence_() {
+  const id = chatDataId_();
+  if (!id) return null;
+  const chat = SpreadsheetApp.openById(id);
+  const today = dkey_(new Date());
+
+  const chatMail = new Map(readByHeader_(chat.getSheetByName('メンバー'))
+    .map(r => [String(r['ID'] || '').trim(), String(r['メールアドレス'] || '').trim().toLowerCase()]).filter(x => x[0] && x[1]));
+
+  const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名'] && m['区分'] !== '教員');
+  const midByMail = new Map(members.map(m => [String(m['メール'] || '').trim().toLowerCase(), String(m['部員ID'])]).filter(x => x[0]));
+  const weekendOff = new Set(members.filter(m => String(m['土日']).trim() === 'なし').map(m => String(m['部員ID'])));
+  const cfg = getConfig();
+  const H = availHours_(cfg);
+  const cal = new Map(calendarDays_().map(d => [d.date, d]));
+  const isHoliday = k => { const d = cal.get(k); if (d && (d.holiday || d.wd === '土' || d.wd === '日')) return true; const w = parseKey_(k).getDay(); return w === 0 || w === 6; };
+  const baseHours = (k, mid) => (isHoliday(k) ? (weekendOff.has(mid) ? 0 : H.holiday) : H.weekday);
+  const half = h => Math.round(h) / 2; // 半分を 0.5 きざみに（1→0.5、3→1.5）
+
+  const want = new Map(); // '日付|部員ID' → { hours, memo }
+  let skipped = 0;
+  readByHeader_(chat.getSheetByName('投稿')).forEach(p => {
+    const raw = p['欠席：日付'];
+    if (!raw || String(p['削除'] || '').trim()) return;
+    const date = raw instanceof Date ? dkey_(raw) : (String(raw).trim().match(/^\d{4}-\d{2}-\d{2}$/) || [''])[0];
+    if (!date || date < today) return;
+    const kind = String(p['欠席：種類'] || '').trim();
+    if (!CHAT_ABS_MEMO[kind]) return;
+    const mid = midByMail.get(chatMail.get(String(p['欠席：生徒ID'] || '').trim()) || '');
+    if (!mid) { skipped++; return; } // ハコ日誌の部員と結びつかない（メールアドレスがちがう・部員でない）
+    const hours = kind === '欠席' ? 0 : half(baseHours(date, mid));
+    const k = date + '|' + mid;
+    const cur = want.get(k);
+    if (!cur || hours < cur.hours) want.set(k, { hours, memo: CHAT_ABS_MEMO[kind] });
+  });
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.AVAIL, HEADERS[SHEET.AVAIL]);
+    const n = Math.max(sh.getLastRow() - 1, 0);
+    const all = n ? sh.getRange(2, 1, n, 6).getValues() : [];
+    const keyOf = r => (r[0] instanceof Date ? dkey_(r[0]) : '') + '|' + String(r[1]).trim();
+    const isAuto = r => String(r[4]).trim() === CHAT_ABS_BY;
+
+    const manual = new Set(all.filter(r => !isAuto(r)).map(keyOf));
+
+    const oldAuto = new Map(all.filter(r => isAuto(r) && r[0] instanceof Date && dkey_(r[0]) >= today).map(r => [keyOf(r), r]));
+    const next = all.filter(r => !(isAuto(r) && r[0] instanceof Date && dkey_(r[0]) >= today));
+    let added = 0;
+    const now = new Date();
+    want.forEach((w, k) => {
+      if (manual.has(k)) return;
+      const old = oldAuto.get(k);
+      if (old && Number(old[2]) === w.hours && String(old[3]) === w.memo) { next.push(old); return; } // 変わっていない
+      const [date, mid] = k.split('|');
+      next.push([parseKey_(date), mid, w.hours, w.memo, CHAT_ABS_BY, now]);
+      if (!old) added++;
+    });
+    const removed = [...oldAuto.keys()].filter(k => !want.has(k) || manual.has(k)).length;
+    const sig = rows => rows.map(r => keyOf(r) + '|' + r[2] + '|' + r[3]).sort().join('\n');
+    const changed = sig(next) !== sig(all);
+    if (changed) {
+      next.sort((a, b) => (a[0] instanceof Date ? a[0].getTime() : 0) - (b[0] instanceof Date ? b[0].getTime() : 0));
+      if (n) sh.getRange(2, 1, n, 6).clearContent();
+      if (next.length) {
+        sh.getRange(2, 1, next.length, 6).setValues(next);
+        sh.getRange(2, 1, next.length, 1).setNumberFormat('yyyy/mm/dd');
+        sh.getRange(2, 6, next.length, 1).setNumberFormat('yyyy/mm/dd hh:mm');
+      }
+    }
+    return { added, removed, skipped };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function clearChatAbsence_() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.AVAIL);
+  if (!sh || sh.getLastRow() < 2) return;
+  const today = dkey_(new Date());
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const n = sh.getLastRow() - 1;
+    const all = sh.getRange(2, 1, n, 6).getValues();
+    const next = all.filter(r => !(String(r[4]).trim() === CHAT_ABS_BY && r[0] instanceof Date && dkey_(r[0]) >= today));
+    if (next.length === all.length) return;
+    sh.getRange(2, 1, n, 6).clearContent();
+    if (next.length) sh.getRange(2, 1, next.length, 6).setValues(next);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 const APP_DEFAULT_NAME = 'ハコ日誌';
 const APP_LINK_MAX = 3;
 
@@ -2892,5 +3017,19 @@ function saveAppSettings(s) {
   put('THEME_COLOR', color);
   put('APP_LINKS', links.length ? JSON.stringify(links) : '');
   if (typeof s.aiConsult === 'boolean') put('AI_CONSULT', s.aiConsult ? 'on' : '');
-  return getAppSettings_();
+
+  let chatSync = null;
+  if (typeof s.chatData === 'string') {
+    const was = p.getProperty('CHAT_DATA_ID') || '';
+    const id = s.chatData.trim() ? checkChatData_(s.chatData) : '';
+    put('CHAT_DATA_ID', id);
+    if (id) chatSync = syncChatAbsence_(); // つないだらすぐ読む
+    else if (was) clearChatAbsence_();      // 切ったら、自動で入れた今日からあとの都合を消す
+  }
+  return Object.assign(getAppSettings_(), teacherAppSettings_(), { chatSync });
+}
+
+function teacherAppSettings_() {
+  const id = PropertiesService.getScriptProperties().getProperty('CHAT_DATA_ID') || '';
+  return { chatData: id ? 'https://docs.google.com/spreadsheets/d/' + id + '/edit' : '' };
 }

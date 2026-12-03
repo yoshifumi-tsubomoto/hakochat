@@ -680,7 +680,6 @@
         <select id="histTheme" aria-label="テーマを選ぶ"></select>
         <span class="hint">日付をクリックすると、その日の画面に移動します</span>
         <span class="spacer"></span>
-        <button class="ghost" id="themeManage" hidden>⚙ テーマを管理</button>
       </div>
       <div id="themeBody"></div>
     </section>
@@ -721,6 +720,10 @@
       </div>
       <div class="field as-ai"><label class="as-ai-l"><input type="checkbox" id="asAi"> 🤖 AI に相談を使う</label>
         <p class="hint">タスクの画面に「🤖 AI に相談」を出します。締切までのタスクの分け方を、学校で使ってよい AI（Gemini など）に聞く相談文を作ります。相談文には<b>日誌の本文</b>（最近3週間。名前は「部員A」などに置き換え、メール・出欠は入れない）が入り、使う人がコピーして AI に貼ります。<b>学校や市が、外部の AI に日誌の内容を渡してよいと決めているときだけ</b>入れてください。</p></div>
+      <div class="field as-ai"><label for="asChat" class="as-ai-l">📅 ハコチャットの欠席連絡を「都合」に入れる</label>
+        <input type="url" id="asChat" placeholder="ハコチャットのデータのスプレッドシートの URL（https://docs.google.com/spreadsheets/d/…）">
+        <p class="hint">部員がハコチャットで欠席・遅刻・早退を連絡すると、1時間ごとにタスクの「都合」に入ります（欠席は0時間、遅刻・早退はその日のふだんの時間の半分）。使える時間・負荷・終わる日の見込みに入ります。<b>連絡のメモ（理由）は写しません</b>。部員が自分で都合を入れた日は、そちらを使います。URL は、ハコチャットの左下の「データのスプレッドシート」から開いたものです。ハコチャットとこのアプリを、同じ先生のアカウントで公開しているときに使えます。空にすると、つながりを切ります。</p>
+        <p class="hint" id="asChatState"></p></div>
       <p class="field-err" id="asErr"></p>
       <div class="dialog-actions">
         <button type="button" class="ghost" id="asClose">保存せずに閉じる</button>
@@ -900,6 +903,29 @@
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.5.0",
+      "date": "2026-12-02",
+      "items": [
+        {
+          "text": "ハコチャットとつないでいると、部員がハコチャットで連絡した欠席・遅刻・早退が、1時間ごとにタスクの「都合」に入るようになりました（欠席は0時間、遅刻・早退はその日のふだんの時間の半分）。使える時間・負荷・終わる日の見込みに入ります。連絡のメモ（理由）は写しません。自分で都合を入れた日は、そちらを使います"
+        },
+        {
+          "text": "「🎨 アプリの表示」のいちばん下に「📅 ハコチャットの欠席連絡を『都合』に入れる」を足しました。ハコチャットの左下の「データのスプレッドシート」の URL を貼って保存すると、すぐ読みます。ハコチャットとハコ日誌を同じ先生のアカウントで公開しているときに使えます（新しい権限は要りません）",
+          "teacher": true
+        }
+      ]
+    },
+    {
+      "v": "1.4.2",
+      "date": "2026-12-02",
+      "items": [
+        {
+          "text": "「⚙ テーマを管理」を、テーマの画面から、いちばん上の帯（年間予定・ハコ日誌DB・アプリの表示の並び）に移しました。班とリーダーを決めるところです",
+          "teacher": true
+        }
+      ]
+    },
     {
       "v": "1.4.1",
       "date": "2026-12-02",
@@ -1195,7 +1221,6 @@
     $('msDelete').addEventListener('click', deleteMilestoneFromDialog);
     $('msForm').addEventListener('submit', e => { e.preventDefault(); saveMilestoneFromDialog(); });
     $('tlYear').addEventListener('change', loadTimeline);
-    $('themeManage').addEventListener('click', openThemeManager);
     $('openChangelog').addEventListener('click', () => openChangelog(false));
     $('copyLink').addEventListener('click', copyDayLink);
     $('wnClose').addEventListener('click', () => $('wnDialog').close());
@@ -1234,7 +1259,6 @@
       updateBell();
       $('editThemes').hidden = !(boot.me.memberId || boot.me.isTeacher);
       $('bell').hidden = !canComment();
-      $('themeManage').hidden = !boot.me.isTeacher;
       $('openChangelog').textContent = `v${APP_VERSION} 更新履歴`;
       showWhatsNewOnce();
       checkNewVersion();
@@ -1262,6 +1286,8 @@
     app.forEach(l => links.append(el('a', { href: l.url, target: '_blank', rel: 'noopener', title: l.url }, '🔗 ' + l.name)));
     if (L.schedule) links.append(el('a', { href: L.schedule, target: '_blank', rel: 'noopener', title: '活動予定表の「年間予定」シートを、今日の行で開きます' }, '📅 年間予定'));
     if (L.db) links.append(el('a', { href: L.db, target: '_blank', rel: 'noopener', title: '部員・テーマ・所属などを直すときに開きます' }, '🗂 ハコ日誌DB'));
+
+    if (me.isTeacher) links.append(el('a', { href: '#', role: 'button', title: '班（テーマ）を作る・名前・状態・表示順・色・リーダーを決めます', onclick: ev => { ev.preventDefault(); openThemeManager(); } }, '⚙ テーマを管理'));
     if (me.isTeacher) links.append(el('a', { href: '#', role: 'button', title: 'アプリ名・団体名・色・リンクを変えます', onclick: ev => { ev.preventDefault(); openAppSettings(); } }, '🎨 アプリの表示'));
     if (links.childNodes.length) box.append(links);
   }
@@ -1300,6 +1326,8 @@
     $('asErr').textContent = '';
     $('asChatUrl').value = '';
     $('asAi').checked = !!a.aiConsult;
+    $('asChat').value = a.chatData || '';
+    $('asChatState').textContent = a.chatData ? '✓ つないでいます。1時間ごとに欠席連絡を読みます' : '';
     $('asDialog').showModal();
   }
 
@@ -1328,14 +1356,19 @@
     const bad = links.find(l => !l.name || !/^https:\/\//.test(l.url));
     if (bad) { $('asErr').textContent = 'リンクは、名前と https:// で始まるURLを両方入れてください'; return; }
     $('asSave').disabled = true;
-    run('saveAppSettings', { appName: $('asApp').value, orgName: $('asOrg').value, color: checked ? checked.value : '', links, aiConsult: $('asAi').checked }).then(a => {
+    run('saveAppSettings', { appName: $('asApp').value, orgName: $('asOrg').value, color: checked ? checked.value : '', links, aiConsult: $('asAi').checked, chatData: $('asChat').value.trim() }).then(a => {
       $('asSave').disabled = false;
       S.boot.appSettings = a;
       applyAppSettings();
       renderMe();
       rerenderTasks(); // 「🤖 AI に相談」のボタンを出す・消す
       $('asDialog').close();
-      toast('アプリの表示を保存しました');
+      const cs = a.chatSync;
+      if (cs) {
+
+        run('getBootstrap').then(b => { setAvail(b.avail); rerenderTasks(); }).catch(() => {});
+        toast(`アプリの表示を保存しました。ハコチャットの欠席連絡を読みました（新しく ${cs.added}件${cs.skipped ? `・部員と結びつかない連絡 ${cs.skipped}件` : ''}）`);
+      } else toast('アプリの表示を保存しました');
     }).catch(err => { $('asSave').disabled = false; $('asErr').textContent = String(err.message || err); });
   }
 
