@@ -1,7 +1,14 @@
 {
-  "version": "1.6.0",
+  "version": "1.6.1",
   "url": "https://github.com/yoshifumi-tsubomoto/hakochat/blob/main/hakonisshi/guide/05-koushin.md",
   "history": [
+    {
+      "version": "1.6.1",
+      "date": "2026-12-05",
+      "notes": [
+        "所属テーマを直したとき、まだ何も書いていない日（出欠だけの日など）は、新しい所属の班の見出しの下に出るようにしました。予定などを書いた日は、そのとき取り組んだ班のまま残ります"
+      ]
+    },
     {
       "version": "1.6.0",
       "date": "2026-12-05",

@@ -915,6 +915,15 @@
 
   const CHANGELOG = [
     {
+      "v": "1.6.1",
+      "date": "2026-12-05",
+      "items": [
+        {
+          "text": "所属テーマを直したとき、まだ何も書いていない日（出欠だけの日など）は、新しい所属の班の見出しの下に出るようにしました。予定などを書いた日は、そのとき取り組んだ班のまま残ります"
+        }
+      ]
+    },
+    {
       "v": "1.6.0",
       "date": "2026-12-05",
       "items": [
@@ -1583,8 +1592,12 @@
 
   function groupOf(mid) {
     const e = entryOf(mid);
-    if (e && e.themeId && S.themeById.has(e.themeId)) return e.themeId;
     const own = S.boot.memberThemes[mid] || [];
+    if (e && e.themeId && S.themeById.has(e.themeId)) {
+
+      const empty = !String(e.plan || '').trim() && !String(e.done || '').trim() && !String(e.next || '').trim();
+      if (!(empty && own.length && !own.includes(e.themeId) && !extrasOf(mid).includes(own[0]))) return e.themeId;
+    }
     return own.length ? own[0] : '__none';
   }
 
@@ -1686,7 +1699,7 @@
     if (editable && !slot) {
       const choices = themeChoices(m.id, e.themeId);
       if (choices.length > 1) {
-        const cur = e.themeId || groupOf(m.id);
+        const cur = groupOf(m.id);
         who.append(el('select', { 'data-f': 'themeId', 'aria-label': m.name + 'のテーマ', onchange: ev => saveNow(m.id, 'themeId', ev.target.value, true) },
           ...choices.map(t => el('option', { value: t.id, selected: t.id === cur }, t.name))));
       }
@@ -1859,6 +1872,7 @@
         if (!e) { e = { date, memberId: mid, slot: wrote }; if (wrote) e.themeId = wrote; S.day.entries.push(e); }
         e[field] = value;
         e.updatedAt = res.updatedAt;
+        if (res.themeId) e.themeId = res.themeId; // まだ何も書いていない行のテーマを、所属の班にそろえた
         const stamp = document.querySelector(`.row[data-mid="${CSS.escape(mid)}"][data-slot="${CSS.escape(wrote)}"] .stamp`);
         if (stamp) stamp.textContent = `更新 ${res.updatedAt}`;
 

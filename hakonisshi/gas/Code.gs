@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/12/5 10:42:34 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/12/5 19:05:07 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const SHEET = {
@@ -1399,6 +1399,7 @@ function saveField(p) {
     }
     let row;
     let wrote = slot;
+    let movedTheme = '';
     if (slot) {
       const extra = mine.find(r => r.slot && r.themeId === slot);
       if (extra) {
@@ -1414,6 +1415,15 @@ function saveField(p) {
       }
     } else if (main) {
       row = main.row;
+
+      const empty = !String(main.plan || '').trim() && !String(main.done || '').trim() && !String(main.next || '').trim();
+      if (empty && ['plan', 'done', 'next'].includes(p.field) && String(value).trim()) {
+        const own = readBelongMap_()[p.memberId] || [];
+        if (own.length && !own.includes(main.themeId) && !mine.some(r => r.slot && r.themeId === own[0])) {
+          sh.getRange(row, 3).setValue(own[0]);
+          movedTheme = own[0];
+        }
+      }
     } else {
 
       const defaultTheme = p.field === 'themeId' ? '' : ((readBelongMap_()[p.memberId] || [])[0] || '');
@@ -1423,7 +1433,7 @@ function saveField(p) {
     sh.getRange(row, LOG_FIELDS[p.field]).setNumberFormat('@').setValue(value);
     sh.getRange(row, 9, 1, 2).setValues([[me.email, now]]);
     sh.getRange(row, 10).setNumberFormat('yyyy/mm/dd hh:mm');
-    return { updatedAt: Utilities.formatDate(now, TZ, 'M/d HH:mm'), updatedBy: me.email, slot: wrote };
+    return { updatedAt: Utilities.formatDate(now, TZ, 'M/d HH:mm'), updatedBy: me.email, slot: wrote, themeId: movedTheme || undefined };
   } finally {
     lock.releaseLock();
   }
