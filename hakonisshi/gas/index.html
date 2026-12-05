@@ -359,6 +359,17 @@
   #tkDialog { width: min(640px, calc(100vw - 32px)); }
   .tk-num { color: var(--muted); }
   .tk-over { color: #b42318; font-weight: 700; }
+  .tt-box { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafc; font-size: 13px; display: grid; gap: 4px; }
+  .tt-box.missing { border-color: #f59e0b; background: #fffbeb; }
+  .tt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  .tt-warn { color: #b45309; font-weight: 600; }
+  .tt-skip { margin-left: auto; }
+  .tt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+  .tt-title { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tt-btns { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+  .tt-b { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 2px 8px; font-size: 13px; cursor: pointer; min-width: 32px; }
+  .tt-b.on { background: #1a5fd0; border-color: #1a5fd0; color: #fff; font-weight: 600; }
+  .tt-b:hover:not(.on) { border-color: #9aa3af; }
   .tk-time { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 13px; }
   .ghost.sm { min-height: 28px; padding: 2px 8px; font-size: 12px; }
   .tk-sep { width: 12px; }
@@ -903,6 +914,15 @@
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.6.0",
+      "date": "2026-12-05",
+      "items": [
+        {
+          "text": "日ごとの画面の自分の「やったこと・振り返り」の下に「⏱ 今日タスクにかけた時間」を出しました。担当のタスクごとに 0・0.5・1・1.5・2・もっと を押すと、その日にかけた時間が入ります（「✅ あなたのタスク」の ＋0.5h と同じ記録です）。やったことを書いたのに時間が入っていないときは「未入力」と出ます。タスクをしなかった日は「今日はタスクをしていない」に ✓ を入れると消えます"
+        }
+      ]
+    },
     {
       "v": "1.5.0",
       "date": "2026-12-02",
@@ -1692,6 +1712,12 @@
         ta.addEventListener('blur', () => flush(m.id, f.key, slot));
         cell.append(ta);
         requestAnimationFrame(() => autoGrow(ta));
+
+        if (f.key === 'done' && !slot && m.id === S.boot.me.memberId) {
+          const tt = renderTaskTimeBox(m.id);
+          if (tt) cell.append(tt);
+          ta.addEventListener('blur', () => refreshTaskTimeBox());
+        }
         if (f.key === 'plan') {
 
           const theme = slot || e.themeId || groupOf(m.id);
@@ -2959,13 +2985,7 @@
     const mine = (t.mySpent || {})[date] || 0;
     const b = (label, fn, title, cls) => el('button', { type: 'button', class: cls || 'ghost sm', title,
       onclick: ev => { ev.stopPropagation(); ev.currentTarget.disabled = true; fn(); } }, label);
-    const add = h => taskQuick(t, x => {
-      x.spent = (Number(x.spent) || 0) + h;
-      x.mySpent = Object.assign({}, x.mySpent);
-      x.mySpent[date] = Math.max(0, (x.mySpent[date] || 0) + h);
-      if (h > 0 && x.remain !== '') x.remain = Math.max(0, Number(x.remain) - h);
-      if (h > 0 && x.state === '未着手') x.state = '進行中';
-    }, () => run('addTaskTime', t.id, date, h), h > 0 ? `${isToday ? '今日' : fmtDate(date).text}に ${hrs(h)}時間を記録しました` : '取り消しました');
+    const add = h => addTaskTimeQuick(t, date, h, h > 0 ? `${isToday ? '今日' : fmtDate(date).text}に ${hrs(h)}時間を記録しました` : '取り消しました');
     const rem = t.remain === '' ? null : Number(t.remain);
     const setRem = v => taskQuick(t, x => { x.remain = Math.max(0, v); }, () => run('setTaskRemaining', t.id, Math.max(0, v)), '');
     return el('div', { class: 'tk-time' },
@@ -3012,6 +3032,72 @@
     if (S.view === 'task') renderTasks();
     const box = $('myTasks');
     if (box && S.day) box.replaceWith(renderMyTasks());
+    refreshTaskTimeBox();
+  }
+
+  function addTaskTimeQuick(t, date, h, msg) {
+    return taskQuick(t, x => {
+      x.spent = Math.max(0, (Number(x.spent) || 0) + h);
+      x.mySpent = Object.assign({}, x.mySpent);
+      x.mySpent[date] = Math.max(0, (x.mySpent[date] || 0) + h);
+      if (h > 0 && x.remain !== '') x.remain = Math.max(0, Number(x.remain) - h);
+      if (h > 0 && x.state === '未着手') x.state = '進行中';
+    }, () => run('addTaskTime', t.id, date, h), msg);
+  }
+
+  const TT_STEPS = [0, 0.5, 1, 1.5, 2];
+  const ttSkipKey = (date, mid) => `hakonisshi_tt_skip|${date}|${mid}`;
+  function ttSkipped(date, mid) { try { return localStorage.getItem(ttSkipKey(date, mid)) === '1'; } catch (e) { return false; } }
+  function ttSetSkipped(date, mid, on) { try { if (on) localStorage.setItem(ttSkipKey(date, mid), '1'); else localStorage.removeItem(ttSkipKey(date, mid)); } catch (e) { /* 残せなくてもよい */ } }
+
+  function renderTaskTimeBox(mid) {
+    const date = S.dateKey;
+    if (!date || date > S.boot.today) return null; // これからの日には入れない
+    const list = (S.boot.tasks || []).filter(t => t.assignees.includes(mid) &&
+      (isLive(t) || (t.state === '完了' && t.doneAt === date) || ((t.mySpent || {})[date] > 0)));
+    if (!list.length) return null;
+    const ta = document.querySelector(`#dayBody .row[data-mid="${CSS.escape(mid)}"][data-slot=""] textarea[data-f="done"]`);
+    const doneText = ta ? ta.value.trim() : ((entryOf(mid) || {}).done || '').trim();
+    const total = list.reduce((a, t) => a + ((t.mySpent || {})[date] || 0), 0);
+    const skipped = ttSkipped(date, mid);
+    const missing = !!doneText && !total && !skipped;
+    const isToday = date === S.boot.today;
+    const row = t => {
+      const cur = (t.mySpent || {})[date] || 0;
+      const set = v => {
+        if (v === cur) return;
+        if (v > 0) ttSetSkipped(date, mid, false);
+        addTaskTimeQuick(t, date, v - cur, v ? `「${short(t.title, 16)}」に ${hrs(v)}時間` : `「${short(t.title, 16)}」の時間を0にしました`);
+      };
+      const more = () => {
+        const a = prompt(`「${t.title}」に、${isToday ? '今日' : fmtDate(date).text}は何時間かけましたか？（0.5きざみ、8時間まで）`, cur > 2 ? String(cur) : '2.5');
+        if (a == null || a.trim() === '') return;
+        const v = Math.round(Number(a) * 2) / 2;
+        if (!Number.isFinite(v) || v < 0 || v > 8) { toast('0〜8 の数で入れてください'); return; }
+        set(v);
+      };
+      return el('div', { class: 'tt-row' + (t._saving ? ' saving' : '') },
+        el('span', { class: 'tt-title', title: t.title }, t.title, t.state === '完了' ? el('span', { class: 'hint' }, '（完了）') : null),
+        el('span', { class: 'tt-btns', role: 'group', 'aria-label': t.title + 'にかけた時間' },
+          ...TT_STEPS.map(v => el('button', { type: 'button', class: 'tt-b' + (cur === v ? ' on' : ''), 'aria-pressed': String(cur === v), onclick: () => set(v) }, v ? hrs(v) : '0')),
+          el('button', { type: 'button', class: 'tt-b' + (cur > 2 ? ' on' : ''), title: '2時間より多いとき', onclick: more }, cur > 2 ? `${hrs(cur)}` : 'もっと'),
+          el('span', { class: 'hint' }, 'h')),
+        t._saving ? el('span', { class: 'sch-saving' }, '保存中…') : null);
+    };
+    return el('div', { class: 'tt-box' + (missing ? ' missing' : ''), 'data-mid': mid },
+      el('div', { class: 'tt-head' }, el('b', {}, `⏱ ${isToday ? '今日' : fmtDate(date).text}タスクにかけた時間`),
+        total ? el('span', { class: 'hint' }, ` 合計 ${hrs(total)}h`) : null,
+        missing ? el('span', { class: 'tt-warn' }, '未入力：やったタスクの時間を押してください') : null,
+        !total ? el('label', { class: 'hint tt-skip' }, el('input', { type: 'checkbox', checked: skipped,
+          onchange: ev => { ttSetSkipped(date, mid, ev.target.checked); refreshTaskTimeBox(); } }), ' 今日はタスクをしていない') : null),
+      ...list.map(row));
+  }
+
+  function refreshTaskTimeBox() {
+    document.querySelectorAll('#dayBody .tt-box').forEach(b => {
+      const nb = renderTaskTimeBox(b.dataset.mid);
+      if (nb) b.replaceWith(nb); else b.remove();
+    });
   }
 
   function short(s, n) {
