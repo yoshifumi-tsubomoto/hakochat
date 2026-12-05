@@ -348,7 +348,9 @@
   .tk-ask { border: 1px solid #f0c36d; background: #fff8e6; border-radius: 8px; padding: 6px 10px; display: grid; gap: 4px; }
   .tk-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .tk-est { display: flex; align-items: center; gap: 6px; }
-  .tk-est input { width: 6em; }
+  .tk-est { flex-wrap: wrap; }
+  .tk-est input { width: 5em; }
+  .tk-est #tkFPeople { width: 4em; }
   .tk-who-list { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); max-height: 30vh; margin: 6px 0; }
   .tk-who-list label { padding: 6px 8px; gap: 6px; flex-wrap: wrap; font-size: 14px; }
   .tk-who-list label.other { color: var(--muted); }
@@ -373,6 +375,9 @@
   .tk-time { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 13px; }
   .ghost.sm { min-height: 28px; padding: 2px 8px; font-size: 12px; }
   .tk-sep { width: 12px; }
+  .tk-time2 { display: grid; gap: 3px; }
+  .tk-tl { min-width: 9.5em; }
+  .tk-help { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--line); color: var(--muted); font-size: 11px; cursor: help; }
   .tk-rem { display: inline-flex; align-items: center; gap: 2px; }
   .tk-inplan { font-size: 12px; color: #1e8e5a; align-self: center; }
   .bu-toggle { margin-left: auto; }
@@ -803,8 +808,12 @@
       <div class="tm-grid tk-grid">
         <label class="field">班<select id="tkFTheme"></select></label>
         <label class="field">期限<input type="date" id="tkFDue"></label>
-        <label class="field">見込み時間<span class="tk-est"><input type="number" id="tkFEst" min="0" max="100" step="0.5" placeholder="—">時間</span></label>
       </div>
+      <div class="field">見込み時間
+        <span class="tk-est">1人あたり<input type="number" id="tkFPer" min="0" max="100" step="0.5" placeholder="—" aria-label="1人あたりの見込み時間">時間 ×
+          <input type="number" id="tkFPeople" min="1" max="20" step="1" value="1" aria-label="何人でするか">人 ＝ のべ
+          <input type="number" id="tkFEst" min="0" max="100" step="0.5" placeholder="—" aria-label="のべの見込み時間">時間</span>
+        <span class="hint">何人でするかも入れてください（2人で1時間ずつなら「1時間 × 2人 ＝ のべ2時間」）。かけた時間も、全員の分を足して数えます。人数は、担当を選ぶとその人数になります</span></div>
       <div class="field">優先度<span class="seg" id="tkFPri"></span></div>
       <label class="field">つながる締切・目標<select id="tkFMs"></select></label>
       <div class="field">担当（複数選べます。空のままなら「担当者募集中」。棒は、この先2週間の 担当 ／ 使える時間）<div id="tkFWho" class="checks tk-who-list"></div>
@@ -914,6 +923,18 @@
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.7.0",
+      "date": "2026-12-05",
+      "items": [
+        {
+          "text": "タスクの見込み時間を「1人あたり ○時間 × ○人 ＝ のべ ○時間」で入れるようにしました。人数は担当を選ぶとその人数になります。2人以上のタスクのカードには「予定 2h（1人1h×2人）」と出ます。かけた時間は、今までどおり全員の分を足して数えます"
+        },
+        {
+          "text": "「✅ あなたのタスク」の時間の行を2段に分けました。1段目は「⏱ 今日かけた時間」（＋0.5h・＋1h・−0.5h（取り消す））、2段目は「⏳ 終わるまで あと ○h（見込み）」です。「あと」が何の時間かわかるように、? にマウスを乗せると説明が出ます"
+        }
+      ]
+    },
     {
       "v": "1.6.1",
       "date": "2026-12-05",
@@ -2960,7 +2981,8 @@
 
   function taskNumbers(t) {
     const parts = [];
-    if (t.est !== '') parts.push(`予定 ${hrs(t.est)}h`);
+    const n = (t.assignees || []).length;
+    if (t.est !== '') parts.push(n > 1 ? `予定 ${hrs(t.est)}h（1人${hrs(t.est / n)}h×${n}人）` : `予定 ${hrs(t.est)}h`);
     if (t.spent) parts.push(`実施 ${hrs(t.spent)}h`);
     const live = t.state === '未着手' || t.state === '進行中';
     if (live && t.remain !== '') parts.push(`残り ${hrs(t.remain)}h`);
@@ -3002,15 +3024,20 @@
     const add = h => addTaskTimeQuick(t, date, h, h > 0 ? `${isToday ? '今日' : fmtDate(date).text}に ${hrs(h)}時間を記録しました` : '取り消しました');
     const rem = t.remain === '' ? null : Number(t.remain);
     const setRem = v => taskQuick(t, x => { x.remain = Math.max(0, v); }, () => run('setTaskRemaining', t.id, Math.max(0, v)), '');
-    return el('div', { class: 'tk-time' },
-      el('span', { class: 'hint' }, isToday ? '今日かけた時間：' : `${fmtDate(date).text}にかけた時間：`),
-      mine ? el('b', {}, `${hrs(mine)}h `) : null,
-      b('＋0.5h', () => add(0.5), 'かけた時間を足します'), b('＋1h', () => add(1), 'かけた時間を足します'),
-      mine ? b('−0.5', () => add(-0.5), '入れすぎたときに減らします', 'linkbtn') : null,
-      el('span', { class: 'tk-sep' }),
-      el('span', { class: 'hint' }, 'あと'),
-      rem == null ? b('見積もる', () => { const v = prompt('あと何時間くらいかかりそうですか？（0.5きざみ）', t.est !== '' ? t.est : '1'); if (v != null && v.trim() !== '') setRem(Number(v)); }, '残り時間を入れます')
-        : el('span', { class: 'tk-rem' }, b('−', () => setRem(rem - 0.5), '0.5時間へらす', 'ghost sm'), el('b', {}, ` ${hrs(rem)}h `), b('＋', () => setRem(rem + 0.5), '0.5時間ふやす（新しい難しさが見つかったときなど）', 'ghost sm')));
+    const remTip = 'このタスクが終わるまでに、あと何時間かかりそうか（自分の見込み）。かけた時間を入れると、その分だけ自動で減ります。終わる日の見込みと負荷の計算に使います';
+
+    return el('div', { class: 'tk-time2' },
+      el('div', { class: 'tk-time' },
+        el('span', { class: 'hint tk-tl' }, isToday ? '⏱ 今日かけた時間：' : `⏱ ${fmtDate(date).text}にかけた時間：`),
+        el('b', {}, `${hrs(mine)}h`),
+        b('＋0.5h', () => add(0.5), 'かけた時間を足します'), b('＋1h', () => add(1), 'かけた時間を足します'),
+        mine ? b('−0.5h（取り消す）', () => add(-0.5), '入れすぎたときに、かけた時間を0.5時間減らします', 'linkbtn') : null),
+      el('div', { class: 'tk-time', title: remTip },
+        el('span', { class: 'hint tk-tl' }, '⏳ 終わるまで あと：'),
+        rem == null ? b('見積もる', () => { const v = prompt('このタスクが終わるまでに、あと何時間くらいかかりそうですか？（0.5きざみ）', t.est !== '' ? t.est : '1'); if (v != null && v.trim() !== '') setRem(Number(v)); }, '残りの見込みを入れます')
+          : el('span', { class: 'tk-rem' }, el('b', {}, `${hrs(rem)}h`), el('span', { class: 'hint' }, '（見込み）'),
+            b('−', () => setRem(rem - 0.5), '見込みを0.5時間へらす', 'ghost sm'), b('＋', () => setRem(rem + 0.5), '見込みを0.5時間ふやす（新しい難しさが見つかったときなど）', 'ghost sm')),
+        el('span', { class: 'tk-help', title: remTip, 'aria-label': remTip, tabindex: '0' }, '?')));
   }
 
   function taskQuick(t, patch, call, msg, undoLabel, undo) {
@@ -3213,7 +3240,19 @@
     $('aiAdd').addEventListener('click', addAiTasks);
     $('aiClose').addEventListener('click', () => $('aiDialog').close());
     $('tkFDue').addEventListener('input', updateWhoHint);
-    $('tkFEst').addEventListener('input', updateWhoHint);
+
+    const estFromPer = () => {
+      const per = $('tkFPer').value, n = Math.max(1, Math.round(Number($('tkFPeople').value) || 1));
+      $('tkFEst').value = per === '' ? '' : String(Math.round(Number(per) * n * 2) / 2);
+      updateWhoHint();
+    };
+    $('tkFPer').addEventListener('input', estFromPer);
+    $('tkFPeople').addEventListener('input', () => { S.tkPeopleTouched = true; estFromPer(); });
+    $('tkFEst').addEventListener('input', () => {
+      const est = $('tkFEst').value, n = Math.max(1, Math.round(Number($('tkFPeople').value) || 1));
+      $('tkFPer').value = est === '' ? '' : String(Math.round(Number(est) / n * 100) / 100);
+      updateWhoHint();
+    });
     $('avCancel').addEventListener('click', () => $('avDialog').close());
     $('avAddDate').addEventListener('change', () => { const k = $('avAddDate').value; if (k && !S.avExtra.includes(k)) { S.avExtra.push(k); renderAvailRows(); } });
     $('avForm').addEventListener('submit', e => { e.preventDefault(); saveAvailDialog(); });
@@ -4537,6 +4576,11 @@
     const me = S.boot.me;
     const tid = $('tkFTheme').value;
     const chosen = Array.from($('tkFWho').querySelectorAll('input:checked')).map(i => i.value);
+    if (!S.tkPeopleTouched && chosen.length && Number($('tkFPeople').value) !== chosen.length) {
+      $('tkFPeople').value = String(chosen.length);
+      const per = $('tkFPer').value;
+      if (per !== '') $('tkFEst').value = String(Math.round(Number(per) * chosen.length * 2) / 2);
+    }
     const before = t ? t.assignees : [];
     const asked = chosen.filter(id => !before.includes(id) && id !== me.memberId && !(t && t.wants.includes(id)));
     const can = t ? t.canAssign : canAssignIn(tid);
@@ -4571,12 +4615,18 @@
     $('tkFCond').value = t ? t.cond : '';
     $('tkFDue').value = t ? t.due : '';
     $('tkFEst').value = t && t.est !== '' ? t.est : '';
+    {
+      const n = Math.max(1, t ? t.assignees.length : 1);
+      $('tkFPeople').value = String(n);
+      $('tkFPer').value = t && t.est !== '' ? String(Math.round(Number(t.est) / n * 100) / 100) : '';
+      S.tkPeopleTouched = false;
+    }
     const pri = t ? t.priority : 'できれば';
     $('tkFPri').replaceChildren(...TASK_PRI.map(p => el('button', { type: 'button', class: p === pri ? 'is-active' : '', 'data-v': p,
       disabled: !work, onclick: ev => { $('tkFPri').querySelectorAll('button').forEach(b => b.classList.toggle('is-active', b === ev.currentTarget)); } }, p)));
     fillTaskMs(t ? t.msId : '');
     renderWhoChecks(t ? t.assignees.slice() : (me.memberId && !me.isTeacher ? [] : []));
-    ['tkFTitle', 'tkFCond', 'tkFDue', 'tkFEst', 'tkFMs'].forEach(id => { $(id).disabled = !work; });
+    ['tkFTitle', 'tkFCond', 'tkFDue', 'tkFEst', 'tkFPer', 'tkFPeople', 'tkFMs'].forEach(id => { $(id).disabled = !work; });
     $('tkFTheme').disabled = !!t && !t.canManage;
     $('tkFStateWrap').hidden = !t;
     $('tkFState').value = t ? t.state : '未着手';
