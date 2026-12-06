@@ -1,4 +1,4 @@
-// ハコチャット 配布用（2026/11/25 23:23:08 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコチャット 配布用（2026/12/6 22:59:04 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const TZ = 'Asia/Tokyo';
@@ -7,7 +7,7 @@ const BUILD_TARGET = 'prod';
 
 const PROD_DEFAULTS = { club: '', admin: '', ownerName: '' };
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 
 const DEFAULT_APP_NAME = 'ハコチャット';
 
@@ -48,6 +48,7 @@ const SCHEMA = {
   threads: { name: 'スレッド', cols: [
     ['id', 'ID'], ['channelId', 'チャンネルID'], ['authorId', '作成者ID'], ['createdAt', '作成日時'], ['updatedAt', '最終更新日時'], ['pinned', '全員へのピン止め']
   ] },
+
   posts: { name: '投稿', cols: [
     ['id', 'ID'], ['threadId', 'スレッドID'], ['authorId', '投稿者ID'], ['createdAt', '日時'], ['body', '本文'], ['files', '添付（ファイルID）'],
     ['editedAt', '編集日時'], ['deleted', '削除'], ['absStudentId', '欠席：生徒ID'], ['absDate', '欠席：日付'], ['absKind', '欠席：種類'],
@@ -139,6 +140,20 @@ function sheet_(key) {
  */
 const memo__ = {};
 let inLock__ = false;
+
+let lockMemo__ = {};
+
+/*
+ * 計測：1回の処理で、どの表を何回・何行読んだか。画面の表示時間と合わせて、速さを数字で確かめるために使う
+ * （本文や名前は記録しない）
+ */
+let perf__ = { t0: Date.now(), last: Date.now(), reads: {}, calls: {}, steps: {} };
+function perfReset_() { const t = Date.now(); perf__ = { t0: t, last: t, reads: {}, calls: {}, steps: {} }; }
+
+function perfMark_(name) { const t = Date.now(); perf__.steps[name] = (perf__.steps[name] || 0) + (t - perf__.last); perf__.last = t; }
+function perfResult_(extra) {
+  return Object.assign({ ms: Date.now() - perf__.t0, reads: perf__.reads, calls: perf__.calls, steps: perf__.steps }, extra || {});
+}
 const CACHED_TABLES = { members: true, channels: true, channelMembers: true };
 const TABLE_CACHE_SEC = 600;
 
@@ -147,7 +162,11 @@ function copyRows_(rows) {
 }
 
 function readAll_(key) {
-  if (!inLock__ && memo__[key]) return copyRows_(memo__[key]);
+  if (inLock__) {
+    if (!lockMemo__[key]) lockMemo__[key] = readSheet_(key);
+    return copyRows_(lockMemo__[key]);
+  }
+  if (memo__[key]) return copyRows_(memo__[key]);
   const cache = CACHED_TABLES[key] && !inLock__ ? CacheService.getScriptCache() : null;
   if (cache) {
     const hit = cache.get('tbl:' + key);
@@ -166,6 +185,8 @@ function readSheet_(key) {
   const sh = sheet_(key);
   const cols = SCHEMA[key].cols;
   const n = sh.getLastRow() - 1;
+  perf__.calls[key] = (perf__.calls[key] || 0) + 1;
+  perf__.reads[key] = (perf__.reads[key] || 0) + Math.max(n, 0);
   if (n <= 0) return [];
   return sh.getRange(2, 1, n, cols.length).getValues().map(function (r, i) {
     const o = { _row: i + 2 };
@@ -176,6 +197,7 @@ function readSheet_(key) {
 
 function invalidate_(key) {
   delete memo__[key];
+  delete lockMemo__[key];
   if (CACHED_TABLES[key]) CacheService.getScriptCache().remove('tbl:' + key);
   CacheService.getScriptCache().put('dataVer', now_(), 21600);
 }
@@ -251,11 +273,13 @@ function withLock_(fn) {
   lock.waitLock(20000);
 
   Object.keys(memo__).forEach(function (k) { delete memo__[k]; });
+  lockMemo__ = {};
   inLock__ = true;
   try {
     return fn();
   } finally {
     inLock__ = false;
+    lockMemo__ = {};
     Object.keys(memo__).forEach(function (k) { delete memo__[k]; });
     lock.releaseLock();
   }
@@ -264,6 +288,14 @@ function withLock_(fn) {
 function doGet(e) {
   const tpl = HtmlService.createTemplateFromFile('index');
   tpl.urlToken = (e && e.parameter && e.parameter.t) || '';
+
+  tpl.bootJson = 'null';
+  try {
+    tpl.bootJson = JSON.stringify(api_init(tpl.urlToken, '')).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  } catch (err) {
+
+    tpl.bootJson = JSON.stringify({ bootError: String((err && err.message) || err).slice(0, 200) }).replace(/</g, '\\u003c');
+  }
   return tpl.evaluate()
     .setTitle(appName_())
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
@@ -283,19 +315,25 @@ function include(name) {
 }
 
 function api_init(token, asId) {
+  perfReset_();
   const created = ensureSetup_();
+  perfMark_('準備の確認');
   if (created === 'needSetup') {
 
     return { env: 'prod', needSetup: true, defaults: PROD_DEFAULTS, app: appSettings_(), owner: ownerEmail_(), who: { email: ownerEmail_(), method: 'auto', isOwner: true, member: null } };
   }
   ensureSheets_();
+  perfMark_('シートの確認');
   migrateRoleNames_();
   migrateDev_();
+  perfMark_('移し替え');
   const who = identify_(token, asId);
+  perfMark_('本人確認');
   const res = { env: prop_('ENV'), setupJustNow: created, who: who, loginUrl: prop_('LOGIN_URL'), app: appSettings_() };
   if (who.isOwner && isDev_()) res.devMembers = readAll_('members').map(publicMember_);
   if (who.member && who.member.isAdmin) {
-    res.dataUrl = ss_().getUrl();
+
+    res.dataUrl = 'https://docs.google.com/spreadsheets/d/' + prop_('DATA_SHEET_ID') + '/edit';
 
     if (!prop_('APP_URL')) props_().setProperty('APP_URL', ScriptApp.getService().getUrl());
 
@@ -303,23 +341,37 @@ function api_init(token, asId) {
       .map(function (m) { return { id: m.id, name: m.name, grade: m.grade }; })
       .sort(function (a, b) { return String(b.grade).localeCompare(String(a.grade)) || a.name.localeCompare(b.name, 'ja'); });
   }
+  perfMark_('管理者の準備');
   if (who.member) {
+
     if (seedDevContentIfEmpty_()) res.seededJustNow = true;
-    else syncChannelsIfStale_();
+    perfMark_('見本の確認');
     res.ver = dataVersion_(); // 先に版を取ってから読む（読んでいる間に書き込まれても、次の確認で取り直せるように）
     res.home = buildHome_(who.member);
+    perfMark_('ホームを作る');
   }
+  res.perf = perfResult_({ bytes: JSON.stringify(res.home || {}).length });
   return res;
 }
 
+function api_syncChannels(token, asId) {
+  const who = identify_(token, asId);
+  if (!who.member) return false;
+  const before = dataVersion_();
+  syncChannelsIfStale_();
+  return dataVersion_() !== before;
+}
+
 function api_home(token, asId, knownVer) {
+  perfReset_();
   const who = identify_(token, asId);
   if (!who.member) throw new Error('本人確認ができていません');
-  syncChannelsIfStale_();
+
   const ver = dataVersion_();
   if (knownVer && knownVer === ver) return { unchanged: true, ver: ver };
   const home = buildHome_(who.member);
   home.ver = ver;
+  home.perf = perfResult_({ bytes: JSON.stringify(home).length });
   return home;
 }
 
@@ -536,6 +588,39 @@ function checkFiles_(channel, files) {
   });
 }
 
+function api_thumbs(token, asId, channelId, ids) {
+  const me = requireMember_(token, asId);
+  const c = requireChannel_(me, channelId);
+  const list = (ids || []).slice(0, 30);
+  const cache = CacheService.getScriptCache();
+  const cached = cache.getAll(list.map(function (id) { return 'th1_' + id; }));
+  let folderId = null;
+  const out = {};
+  list.forEach(function (id) {
+    const hit = cached['th1_' + id];
+    if (hit) { out[id] = hit === '-' ? null : hit; return; }
+    let data = null;
+    try {
+      if (!folderId) folderId = attachFolder_(c).getId();
+      const file = DriveApp.getFileById(id);
+      let ok = false;
+      const parents = file.getParents();
+      while (parents.hasNext()) if (parents.next().getId() === folderId) ok = true;
+      if (ok && /^image\//.test(file.getMimeType())) {
+        const blob = file.getThumbnail();
+        if (blob) data = 'data:' + (blob.getContentType() || 'image/png') + ';base64,' + Utilities.base64Encode(blob.getBytes());
+      }
+    } catch (e) {
+      data = null;
+    }
+    out[id] = data;
+
+    if (!data) cache.put('th1_' + id, '-', 600);
+    else if (data.length < 95000) cache.put('th1_' + id, data, 21600);
+  });
+  return out;
+}
+
 function parseFiles_(s) {
   if (!s) return [];
   try {
@@ -642,6 +727,29 @@ function setRead_(memberId, threadId, at) {
   }
 }
 
+function setReadMany_(memberId, threadIds, at) {
+  if (!threadIds.length) return;
+  const want = {};
+  threadIds.forEach(function (id) { want[id] = true; });
+  const rows = readAll_('reads');
+  const sh = sheet_('reads');
+  const found = {};
+  let changed = false;
+  rows.forEach(function (r) {
+    if (r.memberId !== memberId || !want[r.threadId]) return;
+    found[r.threadId] = true;
+    if (r.readAt < at) {
+      r.readAt = at;
+      writeRows_(sh, r._row, [toRow_('reads', r)]);
+      changed = true;
+    }
+  });
+  const add = Object.keys(want).filter(function (id) { return !found[id]; })
+    .map(function (id) { return { memberId: memberId, threadId: id, readAt: at }; });
+  if (add.length) appendMany_('reads', add);
+  else if (changed) invalidate_('reads');
+}
+
 function api_newThread(token, asId, channelId, body, files) {
   const me = requireMember_(token, asId);
   const text = cleanBody_(body, files && files.length);
@@ -714,10 +822,11 @@ function api_markRead(token, asId, threadIds) {
   const ids = (threadIds || []).slice(0, 50);
   return withLock_(function () {
     const t = now_();
-    ids.forEach(function (id) {
-      try { requireThread_(me, id); } catch (e) { return; }
-      setRead_(me.id, id, t);
+
+    const ok = ids.filter(function (id) {
+      try { requireThread_(me, id); return true; } catch (e) { return false; }
     });
+    setReadMany_(me.id, ok, t);
     return { readAt: t };
   });
 }
@@ -938,6 +1047,9 @@ function formatSheet_(sh, def) {
 }
 
 function ensureSheets_() {
+
+  const sig = Object.keys(SCHEMA).map(function (k) { return SCHEMA[k].name + ':' + SCHEMA[k].cols.length; }).join('|');
+  if (prop_('SCHEMA_SIG') === sig) return;
   const ss = ss_();
   Object.keys(SCHEMA).forEach(function (key) {
     const def = SCHEMA[key];
@@ -952,6 +1064,7 @@ function ensureSheets_() {
         .setFontWeight('bold').setBackground('#eef3fb');
     }
   });
+  props_().setProperty('SCHEMA_SIG', sig);
 }
 
 function seedDevMembers_() {
@@ -1371,7 +1484,10 @@ function migrateDev_() {
 }
 
 function seedDevContentIfEmpty_() {
-  if (!isDev_() || readAll_('channels').length) return false;
+
+  if (!isDev_() || prop_('DEV_SEED_CHECKED')) return false;
+  if (readAll_('channels').length) { props_().setProperty('DEV_SEED_CHECKED', '1'); return false; }
+  props_().setProperty('DEV_SEED_CHECKED', '1');
   const admin = DriveApp.getFolderById(prop_('ADMIN_ROOT_ID'));
   admin.createFolder('欠席連絡（保護者）');
   admin.createFolder('保護者連絡');

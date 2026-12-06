@@ -108,7 +108,7 @@ const __b64ToBytes = (s) => Array.from(atob(String(s).replace(/-/g, '+').replace
 const PropertiesService = { getScriptProperties: () => ({
   getProperty: (k) => (k in __props ? __props[k] : null), setProperty: (k, v) => { __props[k] = String(v); },
   setProperties: (o) => Object.keys(o).forEach((k) => { __props[k] = String(o[k]); }) }) };
-const CacheService = { getScriptCache: () => ({ get: (k) => __cache[k] || null, put: (k, v) => { __cache[k] = v; }, remove: (k) => { delete __cache[k]; } }) };
+const CacheService = { getScriptCache: () => ({ get: (k) => __cache[k] || null, getAll: (ks) => { const o = {}; ks.forEach((k) => { if (__cache[k]) o[k] = __cache[k]; }); return o; }, put: (k, v) => { __cache[k] = v; }, remove: (k) => { delete __cache[k]; } }) };
 const LockService = { getScriptLock: () => ({ waitLock: () => {}, releaseLock: () => {} }) };
 const Session = { getEffectiveUser: () => ({ getEmail: () => DEMO_OWNER }), getActiveUser: () => ({ getEmail: () => DEMO_OWNER }) };
 const DriveApp = {
@@ -165,7 +165,7 @@ const BUILD_TARGET = 'dev';
 
 const PROD_DEFAULTS = { club: '', admin: '', ownerName: '' };
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 
 const DEFAULT_APP_NAME = 'ハコチャット';
 
@@ -210,6 +210,8 @@ const SCHEMA = {
   threads: { name: 'スレッド', cols: [
     ['id', 'ID'], ['channelId', 'チャンネルID'], ['authorId', '作成者ID'], ['createdAt', '作成日時'], ['updatedAt', '最終更新日時'], ['pinned', '全員へのピン止め']
   ] },
+
+
   posts: { name: '投稿', cols: [
     ['id', 'ID'], ['threadId', 'スレッドID'], ['authorId', '投稿者ID'], ['createdAt', '日時'], ['body', '本文'], ['files', '添付（ファイルID）'],
     ['editedAt', '編集日時'], ['deleted', '削除'], ['absStudentId', '欠席：生徒ID'], ['absDate', '欠席：日付'], ['absKind', '欠席：種類'],
@@ -301,6 +303,20 @@ function sheet_(key) {
  */
 const memo__ = {};
 let inLock__ = false;
+
+let lockMemo__ = {};
+
+/*
+ * 計測：1回の処理で、どの表を何回・何行読んだか。画面の表示時間と合わせて、速さを数字で確かめるために使う
+ * （本文や名前は記録しない）
+ */
+let perf__ = { t0: Date.now(), last: Date.now(), reads: {}, calls: {}, steps: {} };
+function perfReset_() { const t = Date.now(); perf__ = { t0: t, last: t, reads: {}, calls: {}, steps: {} }; }
+
+function perfMark_(name) { const t = Date.now(); perf__.steps[name] = (perf__.steps[name] || 0) + (t - perf__.last); perf__.last = t; }
+function perfResult_(extra) {
+  return Object.assign({ ms: Date.now() - perf__.t0, reads: perf__.reads, calls: perf__.calls, steps: perf__.steps }, extra || {});
+}
 const CACHED_TABLES = { members: true, channels: true, channelMembers: true };
 const TABLE_CACHE_SEC = 600;
 
@@ -309,7 +325,11 @@ function copyRows_(rows) {
 }
 
 function readAll_(key) {
-  if (!inLock__ && memo__[key]) return copyRows_(memo__[key]);
+  if (inLock__) {
+    if (!lockMemo__[key]) lockMemo__[key] = readSheet_(key);
+    return copyRows_(lockMemo__[key]);
+  }
+  if (memo__[key]) return copyRows_(memo__[key]);
   const cache = CACHED_TABLES[key] && !inLock__ ? CacheService.getScriptCache() : null;
   if (cache) {
     const hit = cache.get('tbl:' + key);
@@ -328,6 +348,8 @@ function readSheet_(key) {
   const sh = sheet_(key);
   const cols = SCHEMA[key].cols;
   const n = sh.getLastRow() - 1;
+  perf__.calls[key] = (perf__.calls[key] || 0) + 1;
+  perf__.reads[key] = (perf__.reads[key] || 0) + Math.max(n, 0);
   if (n <= 0) return [];
   return sh.getRange(2, 1, n, cols.length).getValues().map(function (r, i) {
     const o = { _row: i + 2 };
@@ -338,6 +360,7 @@ function readSheet_(key) {
 
 function invalidate_(key) {
   delete memo__[key];
+  delete lockMemo__[key];
   if (CACHED_TABLES[key]) CacheService.getScriptCache().remove('tbl:' + key);
   CacheService.getScriptCache().put('dataVer', now_(), 21600);
 }
@@ -414,11 +437,13 @@ function withLock_(fn) {
   lock.waitLock(20000);
 
   Object.keys(memo__).forEach(function (k) { delete memo__[k]; });
+  lockMemo__ = {};
   inLock__ = true;
   try {
     return fn();
   } finally {
     inLock__ = false;
+    lockMemo__ = {};
     Object.keys(memo__).forEach(function (k) { delete memo__[k]; });
     lock.releaseLock();
   }
@@ -427,6 +452,15 @@ function withLock_(fn) {
 function doGet(e) {
   const tpl = HtmlService.createTemplateFromFile('index');
   tpl.urlToken = (e && e.parameter && e.parameter.t) || '';
+
+
+  tpl.bootJson = 'null';
+  try {
+    tpl.bootJson = JSON.stringify(api_init(tpl.urlToken, '')).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  } catch (err) {
+
+    tpl.bootJson = JSON.stringify({ bootError: String((err && err.message) || err).slice(0, 200) }).replace(/</g, '\\u003c');
+  }
   return tpl.evaluate()
     .setTitle(appName_())
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
@@ -446,19 +480,25 @@ function include(name) {
 }
 
 function api_init(token, asId) {
+  perfReset_();
   const created = ensureSetup_();
+  perfMark_('準備の確認');
   if (created === 'needSetup') {
 
     return { env: 'prod', needSetup: true, defaults: PROD_DEFAULTS, app: appSettings_(), owner: ownerEmail_(), who: { email: ownerEmail_(), method: 'auto', isOwner: true, member: null } };
   }
   ensureSheets_();
+  perfMark_('シートの確認');
   migrateRoleNames_();
   migrateDev_();
+  perfMark_('移し替え');
   const who = identify_(token, asId);
+  perfMark_('本人確認');
   const res = { env: prop_('ENV'), setupJustNow: created, who: who, loginUrl: prop_('LOGIN_URL'), app: appSettings_() };
   if (who.isOwner && isDev_()) res.devMembers = readAll_('members').map(publicMember_);
   if (who.member && who.member.isAdmin) {
-    res.dataUrl = ss_().getUrl();
+
+    res.dataUrl = 'https://docs.google.com/spreadsheets/d/' + prop_('DATA_SHEET_ID') + '/edit';
 
     if (!prop_('APP_URL')) props_().setProperty('APP_URL', ScriptApp.getService().getUrl());
 
@@ -466,23 +506,37 @@ function api_init(token, asId) {
       .map(function (m) { return { id: m.id, name: m.name, grade: m.grade }; })
       .sort(function (a, b) { return String(b.grade).localeCompare(String(a.grade)) || a.name.localeCompare(b.name, 'ja'); });
   }
+  perfMark_('管理者の準備');
   if (who.member) {
+
     if (seedDevContentIfEmpty_()) res.seededJustNow = true;
-    else syncChannelsIfStale_();
+    perfMark_('見本の確認');
     res.ver = dataVersion_(); // 先に版を取ってから読む（読んでいる間に書き込まれても、次の確認で取り直せるように）
     res.home = buildHome_(who.member);
+    perfMark_('ホームを作る');
   }
+  res.perf = perfResult_({ bytes: JSON.stringify(res.home || {}).length });
   return res;
 }
 
+function api_syncChannels(token, asId) {
+  const who = identify_(token, asId);
+  if (!who.member) return false;
+  const before = dataVersion_();
+  syncChannelsIfStale_();
+  return dataVersion_() !== before;
+}
+
 function api_home(token, asId, knownVer) {
+  perfReset_();
   const who = identify_(token, asId);
   if (!who.member) throw new Error('本人確認ができていません');
-  syncChannelsIfStale_();
+
   const ver = dataVersion_();
   if (knownVer && knownVer === ver) return { unchanged: true, ver: ver };
   const home = buildHome_(who.member);
   home.ver = ver;
+  home.perf = perfResult_({ bytes: JSON.stringify(home).length });
   return home;
 }
 
@@ -699,6 +753,39 @@ function checkFiles_(channel, files) {
   });
 }
 
+function api_thumbs(token, asId, channelId, ids) {
+  const me = requireMember_(token, asId);
+  const c = requireChannel_(me, channelId);
+  const list = (ids || []).slice(0, 30);
+  const cache = CacheService.getScriptCache();
+  const cached = cache.getAll(list.map(function (id) { return 'th1_' + id; }));
+  let folderId = null;
+  const out = {};
+  list.forEach(function (id) {
+    const hit = cached['th1_' + id];
+    if (hit) { out[id] = hit === '-' ? null : hit; return; }
+    let data = null;
+    try {
+      if (!folderId) folderId = attachFolder_(c).getId();
+      const file = DriveApp.getFileById(id);
+      let ok = false;
+      const parents = file.getParents();
+      while (parents.hasNext()) if (parents.next().getId() === folderId) ok = true;
+      if (ok && /^image\//.test(file.getMimeType())) {
+        const blob = file.getThumbnail();
+        if (blob) data = 'data:' + (blob.getContentType() || 'image/png') + ';base64,' + Utilities.base64Encode(blob.getBytes());
+      }
+    } catch (e) {
+      data = null;
+    }
+    out[id] = data;
+
+    if (!data) cache.put('th1_' + id, '-', 600);
+    else if (data.length < 95000) cache.put('th1_' + id, data, 21600);
+  });
+  return out;
+}
+
 function parseFiles_(s) {
   if (!s) return [];
   try {
@@ -805,6 +892,29 @@ function setRead_(memberId, threadId, at) {
   }
 }
 
+function setReadMany_(memberId, threadIds, at) {
+  if (!threadIds.length) return;
+  const want = {};
+  threadIds.forEach(function (id) { want[id] = true; });
+  const rows = readAll_('reads');
+  const sh = sheet_('reads');
+  const found = {};
+  let changed = false;
+  rows.forEach(function (r) {
+    if (r.memberId !== memberId || !want[r.threadId]) return;
+    found[r.threadId] = true;
+    if (r.readAt < at) {
+      r.readAt = at;
+      writeRows_(sh, r._row, [toRow_('reads', r)]);
+      changed = true;
+    }
+  });
+  const add = Object.keys(want).filter(function (id) { return !found[id]; })
+    .map(function (id) { return { memberId: memberId, threadId: id, readAt: at }; });
+  if (add.length) appendMany_('reads', add);
+  else if (changed) invalidate_('reads');
+}
+
 function api_newThread(token, asId, channelId, body, files) {
   const me = requireMember_(token, asId);
   const text = cleanBody_(body, files && files.length);
@@ -877,10 +987,11 @@ function api_markRead(token, asId, threadIds) {
   const ids = (threadIds || []).slice(0, 50);
   return withLock_(function () {
     const t = now_();
-    ids.forEach(function (id) {
-      try { requireThread_(me, id); } catch (e) { return; }
-      setRead_(me.id, id, t);
+
+    const ok = ids.filter(function (id) {
+      try { requireThread_(me, id); return true; } catch (e) { return false; }
     });
+    setReadMany_(me.id, ok, t);
     return { readAt: t };
   });
 }
@@ -1101,6 +1212,9 @@ function formatSheet_(sh, def) {
 }
 
 function ensureSheets_() {
+
+  const sig = Object.keys(SCHEMA).map(function (k) { return SCHEMA[k].name + ':' + SCHEMA[k].cols.length; }).join('|');
+  if (prop_('SCHEMA_SIG') === sig) return;
   const ss = ss_();
   Object.keys(SCHEMA).forEach(function (key) {
     const def = SCHEMA[key];
@@ -1115,6 +1229,7 @@ function ensureSheets_() {
         .setFontWeight('bold').setBackground('#eef3fb');
     }
   });
+  props_().setProperty('SCHEMA_SIG', sig);
 }
 
 function seedDevMembers_() {
@@ -1535,7 +1650,10 @@ function migrateDev_() {
 }
 
 function seedDevContentIfEmpty_() {
-  if (!isDev_() || readAll_('channels').length) return false;
+
+  if (!isDev_() || prop_('DEV_SEED_CHECKED')) return false;
+  if (readAll_('channels').length) { props_().setProperty('DEV_SEED_CHECKED', '1'); return false; }
+  props_().setProperty('DEV_SEED_CHECKED', '1');
   const admin = DriveApp.getFolderById(prop_('ADMIN_ROOT_ID'));
   admin.createFolder('欠席連絡（保護者）');
   admin.createFolder('保護者連絡');
@@ -1851,7 +1969,7 @@ function api_setMyNotify(token, asId, on) {
   return { notify: !!on };
 }
 
-  const __api = { api_init: api_init, api_home: api_home, api_upload: api_upload, api_files: api_files, api_newThread: api_newThread, api_reply: api_reply, api_editPost: api_editPost, api_deletePost: api_deletePost, api_react: api_react, api_markRead: api_markRead, api_setPin: api_setPin, api_setMyPin: api_setMyPin, api_applyPermissions: api_applyPermissions, api_setupProd: api_setupProd, api_admin: api_admin, api_saveMember: api_saveMember, api_addMembers: api_addMembers, api_deleteMember: api_deleteMember, api_deleteMembers: api_deleteMembers, api_setChannelType: api_setChannelType, api_setAppSettings: api_setAppSettings, api_removeChannel: api_removeChannel, api_setChannelPurpose: api_setChannelPurpose, api_setChannelMembers: api_setChannelMembers, api_newChannel: api_newChannel, api_loginSettings: api_loginSettings, api_setLoginUrl: api_setLoginUrl, api_syncNow: api_syncNow, api_absence: api_absence, api_search: api_search, api_discardUpload: api_discardUpload, api_notifyInfo: api_notifyInfo, api_setNotifySchedule: api_setNotifySchedule, api_sendTestDigest: api_sendTestDigest, api_sendDigestNow: api_sendDigestNow, api_setMyNotify: api_setMyNotify };
+  const __api = { api_init: api_init, api_syncChannels: api_syncChannels, api_home: api_home, api_upload: api_upload, api_thumbs: api_thumbs, api_files: api_files, api_newThread: api_newThread, api_reply: api_reply, api_editPost: api_editPost, api_deletePost: api_deletePost, api_react: api_react, api_markRead: api_markRead, api_setPin: api_setPin, api_setMyPin: api_setMyPin, api_applyPermissions: api_applyPermissions, api_setupProd: api_setupProd, api_admin: api_admin, api_saveMember: api_saveMember, api_addMembers: api_addMembers, api_deleteMember: api_deleteMember, api_deleteMembers: api_deleteMembers, api_setChannelType: api_setChannelType, api_setAppSettings: api_setAppSettings, api_removeChannel: api_removeChannel, api_setChannelPurpose: api_setChannelPurpose, api_setChannelMembers: api_setChannelMembers, api_newChannel: api_newChannel, api_loginSettings: api_loginSettings, api_setLoginUrl: api_setLoginUrl, api_syncNow: api_syncNow, api_absence: api_absence, api_search: api_search, api_discardUpload: api_discardUpload, api_notifyInfo: api_notifyInfo, api_setNotifySchedule: api_setNotifySchedule, api_sendTestDigest: api_sendTestDigest, api_sendDigestNow: api_sendDigestNow, api_setMyNotify: api_setMyNotify };
   // google.script.run の代わり（本物と同じく、やり取りするデータはコピーして渡す）
   const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
   window.google = { script: { run: (function make(ok, ng) {
@@ -1955,6 +2073,8 @@ function api_setMyNotify(token, asId, on) {
   .replybox .btn { align-self: flex-end; }
   .mini { background: none; border: 0; color: var(--sub); font-size: 12px; padding: 2px 4px; }
   .mini:hover { color: var(--accent); text-decoration: underline; }
+  .mini.boxed { margin-left: 14px; border: 1px solid #c9ced6; border-radius: 6px; padding: 2px 8px; color: var(--text); background: var(--panel); }
+  .mini.boxed:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
   .text.deleted { color: var(--sub); font-style: italic; }
   textarea.edit { width: 100%; min-height: 70px; border: 1px solid var(--accent); border-radius: 6px; padding: 6px 8px; margin-top: 4px; }
   .composer { background: var(--panel); border: 2px solid var(--accent); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
@@ -1982,6 +2102,7 @@ function api_setMyNotify(token, asId, on) {
   .file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .thumb { display: block; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #fff; }
   .thumb img { display: block; max-width: 220px; max-height: 160px; }
+  .thumb img:not([src]) { width: 120px; height: 90px; background: var(--chip); }
   /* ファイルのタブ */
   .crumb { font-size: 13px; color: var(--sub); margin-bottom: 8px; }
   .fbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
@@ -2130,6 +2251,7 @@ function api_setMyNotify(token, asId, on) {
     </main>
   </div>
   <div class="toast" id="toast"></div>
+  <script>window.__BOOT = null;</script>
   <script>
   // ===== ログイン情報（学校外の人のトークン）と、開発用の「表示する人」 =====
   const store = {
@@ -2148,7 +2270,7 @@ function api_setMyNotify(token, asId, on) {
   const state = {
     res: null, home: null, view: 'stream', showAll: false, openFolds: {}, snap: {}, pop: null,
     composing: false, editing: null, drafts: {}, busy: false, pendingRender: false,
-    tab: 'threads', files: null, attach: {}
+    tab: 'threads', files: null, attach: {}, thumbs: {}, thumbAsked: {}
   };
   const MAX_FILE_BYTES = 20 * 1024 * 1024;
   // クリップの線画（絵文字の📎はWindowsでは分かりにくい絵になるため）
@@ -2210,7 +2332,20 @@ function api_setMyNotify(token, asId, on) {
   // ===== 読み込み =====
   function init() {
     document.getElementById('list').innerHTML = '<p class="note">読み込み中…</p>';
-    call('api_init', token, asId).then(function (res) {
+    const tCall = performance.now();
+    // ページに埋め込まれた最初のデータがあれば、それを使う（往復が1回減る）。
+    // 開発用で別の人として見ているときや、ブラウザに覚えたログインを使う学校外の人は、サーバーに頼み直す
+    const boot = window.__BOOT;
+    window.__BOOT = null;
+    // 開発用で「自分」を名前で選んでいるときも、自分として扱う
+    const asSelf = !asId || !!(boot && boot.who && boot.who.member && boot.who.member.id === asId);
+    const useBoot = !!(boot && !boot.bootError && asSelf && (boot.needSetup || (boot.who && boot.who.member) || !token));
+    // 使わなかった理由（計測の表示に出す）
+    const bootWhy = useBoot ? '' : !boot ? '埋め込みなし' : boot.bootError ? 'ページを作るときのエラー：' + boot.bootError :
+      !asSelf ? '開発用で別の人として表示中' : 'ブラウザに覚えたログインで確かめ直し';
+    (useBoot ? Promise.resolve(boot) : call('api_init', token, asId)).then(function (res) {
+      res.perf = Object.assign({}, res.perf, { embedded: useBoot, bootWhy: bootWhy });
+      const tBack = performance.now();
       state.res = res;
       state.home = res.home || null;
       state.ver = res.ver || '';
@@ -2219,7 +2354,14 @@ function api_setMyNotify(token, asId, on) {
       takeSnap();
       applyApp(res.app);
       renderAll();
+      // 計測：開いてから画面が出るまで（ページが届くまで・サーバー・描画）。管理者の画面の左下と、コンソールに出す
+      const tDone = performance.now(), sp = res.perf || {};
+      state.perf = { total: tDone, page: tCall, call: tBack - tCall, server: sp.ms || 0, render: tDone - tBack, bytes: sp.bytes || 0, reads: sp.reads || {}, steps: sp.steps || {}, embedded: !!sp.embedded, bootWhy: sp.bootWhy || '' };
+      console.log('[計測] 開くまで', Math.round(tDone), 'ms', state.perf);
+      if (state.res.who.member && state.res.who.member.isAdmin) renderSide();
       checkNewVersion();
+      // フォルダとチャンネルの同期は、画面が出てから裏で行う。チャンネルが増えたり消えたりしたら、読み直す
+      if (state.res.who.member) google.script.run.withSuccessHandler(function (changed) { if (changed) refresh(); }).withFailureHandler(function () {}).api_syncChannels(token, asId);
     }).catch(showError);
   }
 
@@ -2491,6 +2633,12 @@ function api_setMyNotify(token, asId, on) {
     }).join('');
     if (me.isAdmin && state.res.app) {
       h += '<div style="padding:8px 16px 0;opacity:.75">版 ' + esc(state.res.app.version) + '</div>';
+      const pf = state.perf;
+      if (pf) {
+        const sec = function (ms) { return (ms / 1000).toFixed(1) + '秒'; };
+        h += '<div style="padding:2px 16px 0;opacity:.6;font-size:11px" title="ページが届くまで ' + sec(pf.page) + '・サーバーとの往復 ' + sec(pf.call) +
+          '（うちサーバーの処理 ' + sec(pf.server) + '：' + Object.keys(pf.steps).map(function (k) { return k + ' ' + sec(pf.steps[k]); }).join('、') + '）・画面を描く ' + sec(pf.render) + (pf.embedded ? '（最初のデータはページに埋め込み）' : '（埋め込みを使わず：' + esc(pf.bootWhy) + '）') + '">⏱ ' + (pf.embedded ? 'ページを作る ' + sec(pf.server) + '・画面 ' + sec(pf.total) : '開くまで ' + sec(pf.total)) + '（データ ' + Math.round(pf.bytes / 1024) + 'KB）</div>';
+      }
       if (state.newVersion) h += '<button class="item" style="color:#ffe08a;font-weight:bold" onclick="go(\'admin\'); adminSet(\'app\')">🆕 新しい版 ' + esc(state.newVersion.version) + ' があります（変更点を見る）</button>';
     }
     h += '</div>';
@@ -2516,6 +2664,7 @@ function api_setMyNotify(token, asId, on) {
     h += '<div class="note">📌＝全員へのピン止め、🔖＝自分のピン。その次に、新しい返信があったスレッドが上に来ます。既読の返信は折りたたまれます。</div>';
     h += ths.map(threadHtml).join('') || '<div class="note">スレッドはまだありません。「＋ 新しいスレッド」から書き込めます。</div>';
     document.getElementById('list').innerHTML = h;
+    loadThumbs();
   }
 
   function composerHtml(ch) {
@@ -2593,7 +2742,8 @@ function api_setMyNotify(token, asId, on) {
         if (/^image\//.test(f.mime)) {
           // 写真は小さな見本を出す（表示できないときは、ふつうのファイルの表示に切り替える）
           return '<a class="thumb" href="' + esc(f.url) + '" target="_blank" rel="noopener" title="' + esc(f.name) + '">' +
-            '<img src="https://drive.google.com/thumbnail?id=' + encodeURIComponent(f.id) + '&sz=w440" alt="' + esc(f.name) + '" onerror="thumbFail(this)"></a>';
+            '<img class="thumb-img" data-ch="' + esc(t.channelId || '') + '" data-fid="' + esc(f.id) + '"' + (state.thumbs[f.id] ? ' src="' + state.thumbs[f.id] + '"' : '') +
+            ' alt="' + esc(f.name) + '" onerror="thumbFail(this)"></a>';
         }
         return '<a class="file" href="' + esc(f.url) + '" target="_blank" rel="noopener">' + fileIcon(f.mime) + ' <span>' + esc(f.name) + '</span></a>';
       }).join('') + '</div>';
@@ -2605,7 +2755,7 @@ function api_setMyNotify(token, asId, on) {
       return '<button class="react ' + (r.mine ? 'on' : '') + '" title="' + label + '：' + esc(r.names.join('、') || 'まだいません') + '" onclick="react(\'' + p.id + '\', \'' + k + '\')">' + icon + ' ' + (r.n || '') + '</button>';
     };
     h += '<div class="acts">' + react('see', '👀', '見ました') + react('like', '👍', 'いいね') + react('no', '🙅', '反対');
-    if (p.mine) h += '<button class="mini" onclick="startEdit(\'' + p.id + '\')">編集</button>';
+    if (p.mine) h += '<button class="mini boxed" onclick="startEdit(\'' + p.id + '\')">✏️ 編集</button>';
     if (p.mine || me.isAdmin) h += '<button class="mini" onclick="removePost(\'' + p.id + '\')">削除</button>';
     // 保護者には名前が届かない（GASの通信では「なし」の印が消えることがあるので、名前の一覧があるかどうかで判断する）
     if (!Array.isArray(p.readers.names)) {
@@ -2693,6 +2843,30 @@ function api_setMyNotify(token, asId, on) {
     if (state.composing) { const el = document.getElementById('newText'); if (el) el.focus(); }
   }
   // ===== ファイルの添付：選んだらすぐにアップロードし、投稿するときにまとめて付ける =====
+  // 写真の見本を、アプリ（サーバー）から受け取る。チャンネルごとにまとめて頼む
+  function loadThumbs() {
+    const want = {};
+    Array.prototype.forEach.call(document.querySelectorAll('img.thumb-img:not([src])'), function (img) {
+      const id = img.dataset.fid, ch = img.dataset.ch;
+      if (state.thumbs[id]) { img.src = state.thumbs[id]; return; }
+      if (state.thumbs[id] === null) { thumbFail(img); return; }
+      if (!ch || state.thumbAsked[id]) return;
+      state.thumbAsked[id] = true;
+      (want[ch] = want[ch] || []).push(id);
+    });
+    Object.keys(want).forEach(function (ch) {
+      call('api_thumbs', token, asId, ch, want[ch]).then(function (r) {
+        Object.keys(r || {}).forEach(function (id) { state.thumbs[id] = r[id]; });
+        Array.prototype.forEach.call(document.querySelectorAll('img.thumb-img:not([src])'), function (img) {
+          const d = state.thumbs[img.dataset.fid];
+          if (d) img.src = d; else if (d === null) thumbFail(img);
+        });
+      }).catch(function () {
+        want[ch].forEach(function (id) { state.thumbs[id] = null; });
+        Array.prototype.forEach.call(document.querySelectorAll('img.thumb-img:not([src])'), function (img) { if (want[ch].indexOf(img.dataset.fid) >= 0) thumbFail(img); });
+      });
+    });
+  }
   function thumbFail(img) {
     const a = img.parentNode;
     a.className = 'file';

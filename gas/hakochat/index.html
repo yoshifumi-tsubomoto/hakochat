@@ -79,6 +79,8 @@
   .replybox .btn { align-self: flex-end; }
   .mini { background: none; border: 0; color: var(--sub); font-size: 12px; padding: 2px 4px; }
   .mini:hover { color: var(--accent); text-decoration: underline; }
+  .mini.boxed { margin-left: 14px; border: 1px solid #c9ced6; border-radius: 6px; padding: 2px 8px; color: var(--text); background: var(--panel); }
+  .mini.boxed:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
   .text.deleted { color: var(--sub); font-style: italic; }
   textarea.edit { width: 100%; min-height: 70px; border: 1px solid var(--accent); border-radius: 6px; padding: 6px 8px; margin-top: 4px; }
   .composer { background: var(--panel); border: 2px solid var(--accent); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
@@ -106,6 +108,7 @@
   .file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .thumb { display: block; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #fff; }
   .thumb img { display: block; max-width: 220px; max-height: 160px; }
+  .thumb img:not([src]) { width: 120px; height: 90px; background: var(--chip); }
   /* ファイルのタブ */
   .crumb { font-size: 13px; color: var(--sub); margin-bottom: 8px; }
   .fbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; align-items: center; }
@@ -254,6 +257,7 @@
     </main>
   </div>
   <div class="toast" id="toast"></div>
+  <script>window.__BOOT = <?!= bootJson ?>;</script>
   <script>
   // ===== ログイン情報（学校外の人のトークン）と、開発用の「表示する人」 =====
   const store = {
@@ -272,7 +276,7 @@
   const state = {
     res: null, home: null, view: 'stream', showAll: false, openFolds: {}, snap: {}, pop: null,
     composing: false, editing: null, drafts: {}, busy: false, pendingRender: false,
-    tab: 'threads', files: null, attach: {}
+    tab: 'threads', files: null, attach: {}, thumbs: {}, thumbAsked: {}
   };
   const MAX_FILE_BYTES = 20 * 1024 * 1024;
   // クリップの線画（絵文字の📎はWindowsでは分かりにくい絵になるため）
@@ -334,7 +338,20 @@
   // ===== 読み込み =====
   function init() {
     document.getElementById('list').innerHTML = '<p class="note">読み込み中…</p>';
-    call('api_init', token, asId).then(function (res) {
+    const tCall = performance.now();
+    // ページに埋め込まれた最初のデータがあれば、それを使う（往復が1回減る）。
+    // 開発用で別の人として見ているときや、ブラウザに覚えたログインを使う学校外の人は、サーバーに頼み直す
+    const boot = window.__BOOT;
+    window.__BOOT = null;
+    // 開発用で「自分」を名前で選んでいるときも、自分として扱う
+    const asSelf = !asId || !!(boot && boot.who && boot.who.member && boot.who.member.id === asId);
+    const useBoot = !!(boot && !boot.bootError && asSelf && (boot.needSetup || (boot.who && boot.who.member) || !token));
+    // 使わなかった理由（計測の表示に出す）
+    const bootWhy = useBoot ? '' : !boot ? '埋め込みなし' : boot.bootError ? 'ページを作るときのエラー：' + boot.bootError :
+      !asSelf ? '開発用で別の人として表示中' : 'ブラウザに覚えたログインで確かめ直し';
+    (useBoot ? Promise.resolve(boot) : call('api_init', token, asId)).then(function (res) {
+      res.perf = Object.assign({}, res.perf, { embedded: useBoot, bootWhy: bootWhy });
+      const tBack = performance.now();
       state.res = res;
       state.home = res.home || null;
       state.ver = res.ver || '';
@@ -343,7 +360,14 @@
       takeSnap();
       applyApp(res.app);
       renderAll();
+      // 計測：開いてから画面が出るまで（ページが届くまで・サーバー・描画）。管理者の画面の左下と、コンソールに出す
+      const tDone = performance.now(), sp = res.perf || {};
+      state.perf = { total: tDone, page: tCall, call: tBack - tCall, server: sp.ms || 0, render: tDone - tBack, bytes: sp.bytes || 0, reads: sp.reads || {}, steps: sp.steps || {}, embedded: !!sp.embedded, bootWhy: sp.bootWhy || '' };
+      console.log('[計測] 開くまで', Math.round(tDone), 'ms', state.perf);
+      if (state.res.who.member && state.res.who.member.isAdmin) renderSide();
       checkNewVersion();
+      // フォルダとチャンネルの同期は、画面が出てから裏で行う。チャンネルが増えたり消えたりしたら、読み直す
+      if (state.res.who.member) google.script.run.withSuccessHandler(function (changed) { if (changed) refresh(); }).withFailureHandler(function () {}).api_syncChannels(token, asId);
     }).catch(showError);
   }
 
@@ -615,6 +639,12 @@
     }).join('');
     if (me.isAdmin && state.res.app) {
       h += '<div style="padding:8px 16px 0;opacity:.75">版 ' + esc(state.res.app.version) + '</div>';
+      const pf = state.perf;
+      if (pf) {
+        const sec = function (ms) { return (ms / 1000).toFixed(1) + '秒'; };
+        h += '<div style="padding:2px 16px 0;opacity:.6;font-size:11px" title="ページが届くまで ' + sec(pf.page) + '・サーバーとの往復 ' + sec(pf.call) +
+          '（うちサーバーの処理 ' + sec(pf.server) + '：' + Object.keys(pf.steps).map(function (k) { return k + ' ' + sec(pf.steps[k]); }).join('、') + '）・画面を描く ' + sec(pf.render) + (pf.embedded ? '（最初のデータはページに埋め込み）' : '（埋め込みを使わず：' + esc(pf.bootWhy) + '）') + '">⏱ ' + (pf.embedded ? 'ページを作る ' + sec(pf.server) + '・画面 ' + sec(pf.total) : '開くまで ' + sec(pf.total)) + '（データ ' + Math.round(pf.bytes / 1024) + 'KB）</div>';
+      }
       if (state.newVersion) h += '<button class="item" style="color:#ffe08a;font-weight:bold" onclick="go(\'admin\'); adminSet(\'app\')">🆕 新しい版 ' + esc(state.newVersion.version) + ' があります（変更点を見る）</button>';
     }
     h += '</div>';
@@ -640,6 +670,7 @@
     h += '<div class="note">📌＝全員へのピン止め、🔖＝自分のピン。その次に、新しい返信があったスレッドが上に来ます。既読の返信は折りたたまれます。</div>';
     h += ths.map(threadHtml).join('') || '<div class="note">スレッドはまだありません。「＋ 新しいスレッド」から書き込めます。</div>';
     document.getElementById('list').innerHTML = h;
+    loadThumbs();
   }
 
   function composerHtml(ch) {
@@ -717,7 +748,8 @@
         if (/^image\//.test(f.mime)) {
           // 写真は小さな見本を出す（表示できないときは、ふつうのファイルの表示に切り替える）
           return '<a class="thumb" href="' + esc(f.url) + '" target="_blank" rel="noopener" title="' + esc(f.name) + '">' +
-            '<img src="https://drive.google.com/thumbnail?id=' + encodeURIComponent(f.id) + '&sz=w440" alt="' + esc(f.name) + '" onerror="thumbFail(this)"></a>';
+            '<img class="thumb-img" data-ch="' + esc(t.channelId || '') + '" data-fid="' + esc(f.id) + '"' + (state.thumbs[f.id] ? ' src="' + state.thumbs[f.id] + '"' : '') +
+            ' alt="' + esc(f.name) + '" onerror="thumbFail(this)"></a>';
         }
         return '<a class="file" href="' + esc(f.url) + '" target="_blank" rel="noopener">' + fileIcon(f.mime) + ' <span>' + esc(f.name) + '</span></a>';
       }).join('') + '</div>';
@@ -729,7 +761,7 @@
       return '<button class="react ' + (r.mine ? 'on' : '') + '" title="' + label + '：' + esc(r.names.join('、') || 'まだいません') + '" onclick="react(\'' + p.id + '\', \'' + k + '\')">' + icon + ' ' + (r.n || '') + '</button>';
     };
     h += '<div class="acts">' + react('see', '👀', '見ました') + react('like', '👍', 'いいね') + react('no', '🙅', '反対');
-    if (p.mine) h += '<button class="mini" onclick="startEdit(\'' + p.id + '\')">編集</button>';
+    if (p.mine) h += '<button class="mini boxed" onclick="startEdit(\'' + p.id + '\')">✏️ 編集</button>';
     if (p.mine || me.isAdmin) h += '<button class="mini" onclick="removePost(\'' + p.id + '\')">削除</button>';
     // 保護者には名前が届かない（GASの通信では「なし」の印が消えることがあるので、名前の一覧があるかどうかで判断する）
     if (!Array.isArray(p.readers.names)) {
@@ -817,6 +849,30 @@
     if (state.composing) { const el = document.getElementById('newText'); if (el) el.focus(); }
   }
   // ===== ファイルの添付：選んだらすぐにアップロードし、投稿するときにまとめて付ける =====
+  // 写真の見本を、アプリ（サーバー）から受け取る。チャンネルごとにまとめて頼む
+  function loadThumbs() {
+    const want = {};
+    Array.prototype.forEach.call(document.querySelectorAll('img.thumb-img:not([src])'), function (img) {
+      const id = img.dataset.fid, ch = img.dataset.ch;
+      if (state.thumbs[id]) { img.src = state.thumbs[id]; return; }
+      if (state.thumbs[id] === null) { thumbFail(img); return; }
+      if (!ch || state.thumbAsked[id]) return;
+      state.thumbAsked[id] = true;
+      (want[ch] = want[ch] || []).push(id);
+    });
+    Object.keys(want).forEach(function (ch) {
+      call('api_thumbs', token, asId, ch, want[ch]).then(function (r) {
+        Object.keys(r || {}).forEach(function (id) { state.thumbs[id] = r[id]; });
+        Array.prototype.forEach.call(document.querySelectorAll('img.thumb-img:not([src])'), function (img) {
+          const d = state.thumbs[img.dataset.fid];
+          if (d) img.src = d; else if (d === null) thumbFail(img);
+        });
+      }).catch(function () {
+        want[ch].forEach(function (id) { state.thumbs[id] = null; });
+        Array.prototype.forEach.call(document.querySelectorAll('img.thumb-img:not([src])'), function (img) { if (want[ch].indexOf(img.dataset.fid) >= 0) thumbFail(img); });
+      });
+    });
+  }
   function thumbFail(img) {
     const a = img.parentNode;
     a.className = 'file';
