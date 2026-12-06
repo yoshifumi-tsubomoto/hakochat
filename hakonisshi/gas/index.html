@@ -587,6 +587,15 @@
   body.themed:not(.plain) .group { box-shadow: 0 1px 2px rgba(16, 24, 40, .04); transition: box-shadow .2s; }
   body.themed:not(.plain) .group:hover { box-shadow: 0 10px 28px -18px color-mix(in srgb, var(--accent) 70%, transparent); }
   @media (prefers-reduced-motion: reduce) { body.themed .primary, body.themed .tlinks a, body.themed .group { transition: none; } }
+  /* 計測（⏱） */
+  .perf-dialog { max-width: 760px; }
+  .perf-t { border-collapse: collapse; margin: 4px 0 12px; font-size: 13px; }
+  .perf-t th, .perf-t td { border-bottom: 1px solid var(--line, #ddd); padding: 3px 8px; text-align: left; white-space: nowrap; }
+  .perf-t td.hint { white-space: normal; }
+  /* 卒業・退部した部員 */
+  .rt-dialog { max-width: 560px; }
+  .rt-list { max-height: 50vh; overflow: auto; display: grid; gap: 4px; margin: 6px 0; }
+  .rt-item { display: flex; align-items: center; gap: 4px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -740,6 +749,9 @@
         <input type="url" id="asChat" placeholder="ハコチャットのデータのスプレッドシートの URL（https://docs.google.com/spreadsheets/d/…）">
         <p class="hint">部員がハコチャットで欠席・遅刻・早退を連絡すると、1時間ごとにタスクの「都合」に入ります（欠席は0時間、遅刻・早退はその日のふだんの時間の半分）。使える時間・負荷・終わる日の見込みに入ります。<b>連絡のメモ（理由）は写しません</b>。部員が自分で都合を入れた日は、そちらを使います。URL は、ハコチャットの左下の「データのスプレッドシート」から開いたものです。ハコチャットとこのアプリを、同じ先生のアカウントで公開しているときに使えます。空にすると、つながりを切ります。</p>
         <p class="hint" id="asChatState"></p></div>
+      <div class="field as-ai"><span class="as-ai-l">🎓 卒業・退部した部員</span>
+        <p class="hint">名簿から外し、コメント・タスクの履歴などに残る名前とメールアドレスを消します。日誌は残り、名前は「（退会したメンバー）」と出ます。消す前に件数を確かめられます。</p>
+        <button type="button" class="ghost" id="asRetire">部員を選ぶ…</button></div>
       <p class="field-err" id="asErr"></p>
       <div class="dialog-actions">
         <button type="button" class="ghost" id="asClose">保存せずに閉じる</button>
@@ -918,11 +930,44 @@
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <!-- 最初のデータ（サーバーがページに入れたもの）と計測。入っていなければ画面が getBootstrap を呼ぶ -->
+  <script type="application/json" id="bootData"><?!= bootJson ?></script>
+  <script type="application/json" id="perfData"><?!= perfJson ?></script>
   <script>
 (() => {
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.8.0",
+      "date": "2026-12-06",
+      "items": [
+        {
+          "text": "開くのを速くしました。日誌が何年分たまっても、必要な日の分だけを読みます。保存も速くなりました"
+        },
+        {
+          "text": "前後の日の先読みは、操作していないときだけ1つずつ読むようにしました（操作や保存を待たせません）"
+        },
+        {
+          "text": "個人・テーマの画面は、はじめは「今年度」の記録を出します。前の記録は「前年度も見る」や「すべて」で見られます"
+        },
+        {
+          "text": "「前回の次回やること」は、日誌のある日の40日分までさかのぼって探します"
+        },
+        {
+          "text": "右上の「⏱ 開くまで ○秒」で、開くのにかかった時間と内訳が見られます（先生だけ）",
+          "teacher": true
+        },
+        {
+          "text": "「🎨 アプリの表示」の「🎓 卒業・退部した部員」で、卒業・退部した部員を名簿から外し、コメント・タスクの履歴などに残る名前とメールアドレスを消せます。日誌は残り、名前は「（退会したメンバー）」と出ます",
+          "teacher": true
+        },
+        {
+          "text": "部員・テーマなどの表は、読んだものを覚えておいて速く出します。シートで行を足す・消すなどの直し方をしたときは、画面に出るまで1時間ほどかかることがあります（セルを書き換えたときはすぐ出ます）。速さを保つため、初期設定の「自動同期」（1時間ごと）を入れておいてください",
+          "teacher": true
+        }
+      ]
+    },
     {
       "v": "1.7.0",
       "date": "2026-12-05",
@@ -1165,10 +1210,243 @@
 
   const $ = (id) => document.getElementById(id);
 
-  function run(fn, ...args) {
+  function run(fn, ...args) { return gasCall(false, fn, args); }
+
+  function runBg(fn, ...args) { return gasCall(true, fn, args); }
+
+  function gasCall(bg, fn, args) {
+    const t0 = performance.now();
+    if (!bg) S.fg = (S.fg || 0) + 1;
+    const done = () => { if (!bg) S.fg = Math.max(0, S.fg - 1); };
     return new Promise((resolve, reject) => {
-      google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[fn](...args);
+      google.script.run.withSuccessHandler(res => { done(); perfCall(fn + (bg ? '（先読み）' : ''), t0, res); resolve(res); })
+        .withFailureHandler(err => { done(); reject(err); })[fn](...args);
     });
+  }
+
+  function bgIdle() {
+    return PERF.marks.day != null && !document.hidden && !S.saving && !S.fg && !S.bgBusy &&
+      Date.now() - (S.lastAct || 0) > 1500;
+  }
+  ['pointerdown', 'keydown', 'input', 'wheel'].forEach(t => document.addEventListener(t, () => { S.lastAct = Date.now(); }, { capture: true, passive: true }));
+
+  const BG_QUEUE = [];
+  function bgEnqueue(fn) { BG_QUEUE.push(fn); bgPump(); }
+  function bgPump() {
+    clearTimeout(bgPump._t);
+    if (!BG_QUEUE.length) return;
+    if (!bgIdle()) { bgPump._t = setTimeout(bgPump, 700); return; }
+    const fn = BG_QUEUE.shift();
+    S.bgBusy = true;
+    Promise.resolve().then(fn).catch(() => { /* 開いたときに読めばよい */ })
+      .then(() => { S.bgBusy = false; bgPump._t = setTimeout(bgPump, 300); });
+  }
+
+  const RETIRED = '（退会したメンバー）';
+
+  function memberName(id) {
+    return S.boot.names[id] || (S.memberById.get(id) || {}).name || (id ? RETIRED : '');
+  }
+
+  function openRetire() {
+    let d = $('rtDialog');
+    if (!d) { d = el('dialog', { id: 'rtDialog', class: 'rt-dialog' }); document.body.append(d); }
+    const body = el('div', {}, el('div', { class: 'empty-box' }, '読み込み中…'));
+    const actions = el('div', { class: 'dialog-actions' }, el('button', { type: 'button', class: 'ghost', onclick: () => d.close() }, '閉じる'));
+    d.replaceChildren(
+      el('h2', {}, '🎓 卒業・退部した部員'),
+      el('p', { class: 'hint' }, '選んだ部員を名簿から外し、コメント・タスクの履歴・知らせなどに残る名前とメールアドレスを消します。' +
+        '日誌は残り、名前は「' + RETIRED + '」と出ます。本文の中にほかの人が書いた名前は残ります。'),
+      body, actions);
+    if (!d.open) d.showModal();
+    run('retireList').then(list => {
+      if (!list.length) { body.replaceChildren(el('div', { class: 'empty-box' }, '名簿に部員がいません')); return; }
+      const boxes = list.map(m => el('label', { class: 'rt-item' },
+        el('input', { type: 'checkbox', value: m.id }), ` ${m.name}`,
+        el('span', { class: 'hint' }, `　${m.grade ? m.grade + '年' : ''}${m.enrolled ? '' : '・在籍でない'}`)));
+      const next = el('button', { type: 'button', class: 'primary', onclick: () => {
+        const ids = boxes.map(b => b.querySelector('input')).filter(i => i.checked).map(i => i.value);
+        if (!ids.length) { toast('部員を選んでください'); return; }
+        retirePreview(d, body, actions, ids);
+      } }, '確かめる');
+      body.replaceChildren(el('p', { class: 'hint' }, '在籍のチェックがない人を上に並べています。'), el('div', { class: 'rt-list' }, boxes));
+      actions.prepend(next);
+    }).catch(err => body.replaceChildren(el('div', { class: 'empty-box' }, String(err.message || err))));
+  }
+
+  function retirePreview(d, body, actions, ids) {
+    body.replaceChildren(el('div', { class: 'empty-box' }, '数えています…'));
+    actions.querySelectorAll('.primary').forEach(b => b.remove());
+    run('previewRetire', ids).then(res => {
+      const rows = res.counts.map(c => el('tr', {}, el('td', {}, c.label),
+        el('td', {}, c.replaced ? `${c.replaced}か所を消す` : ''), el('td', {}, c.dropped ? `${c.dropped}行を消す` : '')));
+      body.replaceChildren(
+        el('p', {}, `${res.members.join('・')}（${res.members.length}人）を、退会したメンバーにします。`),
+        el('table', { class: 'perf-t' }, rows),
+        el('p', { class: 'danger-text' }, '元に戻せません（ハコ日誌DB のスプレッドシートの「変更履歴」からは戻せます）。'));
+      const go = el('button', { type: 'button', class: 'primary', onclick: () => {
+        go.disabled = true;
+        go.textContent = '消しています…';
+        run('retireMembers', ids).then(() => {
+          retiredLocally(ids);
+          d.close();
+          toast(`${res.members.length}人を退会したメンバーにしました`);
+        }).catch(err => { go.disabled = false; go.textContent = '名前を消して名簿から外す'; showError(err); });
+      } }, '名前を消して名簿から外す');
+      actions.prepend(go);
+    }).catch(err => body.replaceChildren(el('div', { class: 'empty-box' }, String(err.message || err))));
+  }
+
+  function retiredLocally(ids) {
+    const set = new Set(ids);
+    ids.forEach(id => { delete S.boot.names[id]; S.memberById.delete(id); delete S.boot.memberThemes[id]; });
+    S.boot.members = S.boot.members.filter(m => !set.has(m.id));
+    ['dayMember', 'histMember'].forEach(sel => $(sel).querySelectorAll('option').forEach(o => { if (set.has(o.value)) o.remove(); }));
+    MEMO.clear();
+    DAY_CACHE.clear();
+    showView(S.view);
+  }
+
+  const PERF_KEY = 'bunisshi.perf';
+  const PERF = { marks: {}, calls: [], server: null, boot: '' };
+  PERF.marks.script = Math.round(performance.now()); // ページ（iframe）を読み始めてから、この画面のスクリプトが動き始めるまで
+  try { PERF.server = JSON.parse(document.getElementById('perfData').textContent); } catch (e) { PERF.server = null; }
+  const PERF_OLD = !!(PERF.server && PERF.server.old); // ?perf=old：直す前の読み方（比べるため）
+
+  function perfCall(fn, t0, res) {
+    const sv = res && typeof res === 'object' ? res._perf : null;
+
+    if (sv && sv.end && PERF.skew == null) {
+      const net = performance.now() - t0 - sv.ms;
+      PERF.skew = sv.end - (Date.now() - Math.max(0, net) / 2);
+      if (PERF.marks.day != null && !PERF.open) perfSaveOpen();
+    }
+    PERF.calls.push({ fn, at: Math.round(t0), ms: Math.round(performance.now() - t0), sv: sv || null });
+    if (PERF.calls.length > 60) PERF.calls.shift();
+    perfBadge();
+  }
+
+  function perfMark(name) {
+    if (PERF.marks[name] != null) return;
+    PERF.marks[name] = Math.round(performance.now());
+    if (name === 'day') {
+      PERF.dayEpoch = Date.now();
+
+      if (PERF.skew != null) perfSaveOpen();
+      else setTimeout(() => { if (!PERF.open) perfSaveOpen(); }, 15000);
+    }
+  }
+
+  function perfSaveOpen() {
+    const m = PERF.marks;
+
+    const fromServer = PERF.server && PERF.server.start && PERF.skew != null ? PERF.dayEpoch + PERF.skew - PERF.server.start : null;
+    const rec = {
+      at: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace('T', ' '),
+      ver: APP_VERSION + (PERF_OLD ? '（直す前の読み方）' : ''),
+      total: fromServer != null && fromServer > 0 && fromServer < 300000 ? fromServer : null,
+      prep: PERF.server ? PERF.server.prep : null,
+      server: PERF.server && PERF.server.end ? PERF.server.end - PERF.server.start : null,
+
+      deliver: PERF.server && PERF.server.end && PERF.skew != null ? Math.round(performance.timeOrigin + m.script + PERF.skew - PERF.server.end) : null,
+      bootWait: m.boot != null ? m.boot - m.script : null,
+      draw: m.day != null && m.boot != null ? m.day - m.boot : null,
+      page: m.script, boot: m.boot, day: m.day, how: PERF.boot,
+    };
+    PERF.open = rec;
+    try {
+      const list = JSON.parse(localStorage.getItem(PERF_KEY) || '[]');
+      list.unshift(rec);
+      localStorage.setItem(PERF_KEY, JSON.stringify(list.slice(0, 20)));
+    } catch (e) { /* 覚えられなくてもよい */ }
+    perfBadge();
+  }
+
+  function perfVisible() {
+
+    if (BUILD_TARGET === 'demo') return false; // 体験版はサーバーがないので測れない
+    return !!(S.boot && S.boot.me && S.boot.me.isTeacher) || !!(PERF.server && PERF.server.show);
+  }
+
+  function perfBadge() {
+    if (!S.boot || !perfVisible() || !PERF.open) return;
+    let b = $('perfBadge');
+    if (!b) {
+      b = el('button', { type: 'button', id: 'perfBadge', class: 'linkbtn ver', title: '開くまでの時間と、サーバーの呼び出しの記録（先生だけに見えます）', onclick: openPerf });
+      $('openChangelog').before(b);
+    }
+    const o = PERF.open;
+    b.textContent = o.total != null ? '⏱ 開くまで ' + sec(o.total) : '⏱ 計測中';
+    b.title = perfSummary(o) + '\n（押すと、サーバーの呼び出しごとの内訳）';
+  }
+
+  function perfSummary(o) {
+    return [
+      '開くまで（サーバーがページを作り始めてから、日ごとの画面を描き終わるまで）：' + sec(o.total),
+      '　サーバーがページを作る：' + sec(o.server) + '（うち最初のデータ ' + sec(o.prep) + '）',
+      '　ページが届いて画面が動き出すまで：' + sec(o.deliver),
+      '　最初のデータを受け取るまで：' + sec(o.bootWait) + (o.how === 'page' ? '（ページに入っていた）' : '（getBootstrap を呼んだ）'),
+      '　日ごとを描き終わるまで：' + sec(o.draw),
+      '※ その前の、Google の外側のページが届くまでの時間と、サーバーの起動の時間は測れません',
+    ].join('\n');
+  }
+
+  function sec(ms) { return ms == null ? '—' : (ms / 1000).toFixed(1) + '秒'; }
+
+  function openPerf() {
+    try { openPerf0(); } catch (e) { toast('計測の記録を出せませんでした：' + (e && e.message)); }
+  }
+
+  function openPerf0() {
+    let d = $('perfDialog');
+    if (!d) {
+      d = el('dialog', { id: 'perfDialog', class: 'perf-dialog' });
+      document.body.append(d);
+    }
+    const o = PERF.open || {};
+    const rows = (label, v, note) => el('tr', {}, el('th', {}, label), el('td', {}, v), el('td', { class: 'hint' }, note || ''));
+    const open = el('table', { class: 'perf-t' },
+      rows('開くまで', sec(o.total), 'サーバーがページを作り始めてから、日ごとの画面を描き終わるまで（サーバーとこのパソコンの時計のずれを直した値）'),
+      rows('　サーバーがページを作る', sec(o.server), 'うち最初のデータ ' + sec(o.prep)),
+      rows('　ページが届いて画面が動き出す', sec(o.deliver), 'Google がページを送り、この画面のスクリプトが動き始めるまで'),
+      rows('　最初のデータを受け取る', sec(o.bootWait), o.how === 'page' ? 'ページに入っていた（往復なし）' : 'getBootstrap を呼んで受け取った'),
+      rows('　日ごとを描き終わる', sec(o.draw), ''),
+      rows('測れないもの', '—', 'クリックしてからサーバーが動き始めるまで（Google の外側のページ・サーバーの起動）。ストップウォッチで測った時間との差がこれです'));
+    const calls = el('table', { class: 'perf-t' },
+      el('tr', {}, el('th', {}, '呼び出し'), el('th', {}, '往復'), el('th', {}, 'サーバー'), el('th', {}, '読んだ行'), el('th', {}, '返した大きさ')),
+      PERF.calls.slice().reverse().flatMap(c => [
+        el('tr', {},
+          el('td', {}, c.fn), el('td', {}, sec(c.ms)), el('td', {}, c.sv ? sec(c.sv.ms) : '—'),
+          el('td', {}, c.sv ? String(c.sv.rows) : '—'), el('td', {}, c.sv ? Math.round(c.sv.bytes / 1024) + 'KB' : '—')),
+
+        c.sv ? el('tr', {}, el('td', { colSpan: 5, class: 'hint' }, Object.entries(c.sv.reads || {})
+          .sort((x, y) => (y[1].ms || 0) - (x[1].ms || 0))
+          .map(([k, v]) => k + ' ' + (v.rows != null ? v.rows + '行・' + sec(v.ms) : v + '行')).join(' ／ '))) : null,
+      ]));
+    let hist = [];
+    try { hist = JSON.parse(localStorage.getItem(PERF_KEY) || '[]'); } catch (e) { hist = []; }
+    const past = el('table', { class: 'perf-t' },
+      el('tr', {}, el('th', {}, '開いた日時'), el('th', {}, '版'), el('th', {}, '開くまで'), el('th', {}, 'サーバー'), el('th', {}, '届くまで')),
+      hist.map(h => el('tr', {}, el('td', {}, h.at), el('td', {}, 'v' + h.ver), el('td', {}, sec(h.total)), el('td', {}, sec(h.server)), el('td', {}, sec(h.deliver)))));
+    d.replaceChildren(
+      el('h2', {}, '⏱ 開くまでの時間'),
+      open,
+      el('h3', {}, 'サーバーの呼び出し（新しい順。行にマウスを置くと、表ごとの読んだ行数）'),
+      calls,
+      el('h3', {}, 'これまでに開いたとき（このパソコン・20回分）'),
+      past,
+      el('div', { class: 'dialog-actions' }, el('button', { type: 'button', class: 'ghost', onclick: () => d.close() }, '閉じる')));
+    if (!d.open) d.showModal();
+  }
+
+  function embeddedBoot() {
+    try {
+      const t = (document.getElementById('bootData') || {}).textContent || '';
+      if (!t.trim() || t.indexOf('<' + '?') >= 0) return null; // 埋め込まれていない（体験版など）
+      return JSON.parse(t);
+    } catch (e) {
+      return null;
+    }
   }
 
   function el(tag, attrs, ...children) {
@@ -1280,6 +1558,7 @@
     $('tmForm').addEventListener('submit', e => { e.preventDefault(); saveThemeForm(); });
     $('asClose').addEventListener('click', () => $('asDialog').close());
     $('asChatAdd').addEventListener('click', addChatLink);
+    $('asRetire').addEventListener('click', () => { $('asDialog').close(); openRetire(); }); // 卒業・退部（アプリの表示の中から開く）
     $('asForm').addEventListener('submit', e => { e.preventDefault(); saveAppSettingsForm(); });
 
     document.querySelectorAll('dialog').forEach(d => {
@@ -1294,8 +1573,12 @@
     });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshDay(); });
 
-    run('getBootstrap').then(boot => {
+    const embedded = embeddedBoot();
+    PERF.boot = embedded ? 'page' : 'run';
+    (embedded ? Promise.resolve(embedded) : run('getBootstrap', PERF_OLD ? { old: true } : {})).then(boot => {
+      perfMark('boot');
       S.boot = boot;
+      if (boot.firstDay) DAY_CACHE.set(boot.firstDay.date, { day: boot.firstDay, at: Date.now(), full: true });
       applyAppSettings();
       boot.members.forEach(m => S.memberById.set(m.id, m));
       boot.themes.forEach((t, i) => { t._color = themeColor(t, i); S.themeById.set(t.id, t); });
@@ -1485,9 +1768,9 @@
   const DAY_CACHE = new Map();    // 日付 → { day, at }
   const DAY_LOADING = new Map();  // 日付 → 読み込み中の Promise（同じ日を2回読まない）
 
-  function fetchDay(key) {
+  function fetchDay(key, lite) {
     if (DAY_LOADING.has(key)) return DAY_LOADING.get(key);
-    const p = run('getDay', key).then(day => {
+    const p = (lite ? runBg : run)('getDay', key, PERF_OLD ? { old: true } : lite ? { lite: true } : {}).then(day => {
       DAY_LOADING.delete(key);
       DAY_CACHE.delete(key);
       DAY_CACHE.set(key, { day, at: Date.now() });
@@ -1507,14 +1790,15 @@
     const idle = fn => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 3000 }) : setTimeout(fn, 0));
     const next = () => {
       if (gen !== S.pfGen) return; // 別の日に移った
-      if (document.hidden || S.saving) { S.pfTimer = setTimeout(() => idle(next), 3000); return; } // 見ていない・保存中は待つ
+      if (!bgIdle()) { S.pfTimer = setTimeout(() => idle(next), 700); return; } // 手が空くまで待つ（操作・保存・ほかの呼び出し中、見ていない）
       while (order.length) {
         const d = S.boot.days[order.shift()];
         if (!d) continue;
         const c = DAY_CACHE.get(d.date);
         if (c && Date.now() - c.at < PREFETCH_FRESH_MS) continue;
-        fetchDay(d.date).catch(() => { /* 開いたときに読めばよい */ })
-          .then(() => { if (gen === S.pfGen) S.pfTimer = setTimeout(() => idle(next), 300); });
+        S.bgBusy = true;
+        fetchDay(d.date, true).catch(() => { /* 開いたときに読めばよい */ })
+          .then(() => { S.bgBusy = false; if (gen === S.pfGen) S.pfTimer = setTimeout(() => idle(next), 300); });
         return;
       }
     };
@@ -1528,7 +1812,7 @@
   function takeDay(key, day, full) {
     S.day = day;
     if (full) {
-      if (!S.tkPend) setTasks(day.tasks);
+      if (day.tasks && !S.tkPend) setTasks(day.tasks);
       S.taskNotifs = day.taskNotifs || S.taskNotifs;
       if (day.teamPlans) setTeamPlans(day.teamPlans);
       setNotifs(day.notifs);
@@ -1551,8 +1835,10 @@
     const c = DAY_CACHE.get(key);
     if (c) {
 
-      takeDay(key, c.day, false);
+      takeDay(key, c.day, !!c.full); // full：最初のデータに入っていた日（コメントの知らせも取り込む）
+      c.full = false;
       renderDay();
+      perfMark('day');
       focusTarget();
       if (Date.now() - c.at >= DAY_FRESH_MS) refreshDay(true);
       prefetchAround();
@@ -1563,6 +1849,7 @@
       if (S.dateKey !== key) return; // 途中で別の日に移動した
       takeDay(key, day, true);
       renderDay();
+      perfMark('day');
       focusTarget();
       prefetchAround();
     }).catch(showError);
@@ -2209,7 +2496,7 @@
         else goToDate(n.date, true);
       } },
         el('div', { class: 'cmt-head' }, el('b', {}, n.name), n.at, '→',
-          `${f.text}（${f.wd}） ${S.boot.names[n.memberId] || ''} の「${fieldLabel(n.field)}」`),
+          `${f.text}（${f.wd}） ${memberName(n.memberId)} の「${fieldLabel(n.field)}」`),
         el('div', { class: 'cmt-text' }, n.text)));
     });
     $('notifDialog').showModal();
@@ -2280,18 +2567,21 @@
   }
   function memoPrefetch(key, call) {
     if (MEMO.has(key) || MEMO_LOADING.has(key)) return;
-    memoFetch(key, call).catch(() => { /* 開いたときに読めばよい */ });
+
+    bgEnqueue(() => (MEMO.has(key) || MEMO_LOADING.has(key)) ? null : memoFetch(key, call));
   }
   const HIST_FRESH_MS = 30 * 1000;
 
   function prefetchViews() {
     const go = () => {
       const me = S.boot.me;
-      if (me.memberId) memoPrefetch('m:' + me.memberId, () => run('getHistory', { memberId: me.memberId }));
+      const r = histRange(); // 既定は今年度
+      const rk = '|' + r.from + '|' + r.to;
+      if (me.memberId) memoPrefetch('m:' + me.memberId + rk, () => runBg('getHistory', { memberId: me.memberId, from: r.from, to: r.to }));
       const mine = (S.boot.memberThemes[me.memberId] || [])[0];
-      if (mine) memoPrefetch('t:' + mine, () => run('getHistory', { themeId: mine }));
+      if (mine) memoPrefetch('t:' + mine + rk, () => runBg('getHistory', { themeId: mine, from: r.from, to: r.to }));
       const fy = Number($('tlYear').value);
-      if (fy) memoPrefetch('tl:' + fy, () => run('getTimeline', { from: `${fy}-04-01`, to: `${fy + 1}-03-31` }));
+      if (fy) memoPrefetch('tl:' + fy, () => runBg('getTimeline', { from: `${fy}-04-01`, to: `${fy + 1}-03-31` }));
     };
     setTimeout(() => { if (window.requestIdleCallback) requestIdleCallback(go, { timeout: 5000 }); else go(); }, 2500);
   }
@@ -2301,9 +2591,11 @@
     const box = $('memberBody');
     HIST.member = null;
     if (!mid) { box.replaceChildren(el('div', { class: 'empty-box' }, '部員を選んでください')); return; }
-    if (!MEMO.has('m:' + mid)) box.replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
-    memoLoad('m:' + mid, () => run('getHistory', { memberId: mid }), res => {
-      if ($('histMember').value !== mid || S.view !== 'member') return;
+    const r = histRange();
+    const key = 'm:' + mid + '|' + r.from + '|' + r.to;
+    if (!MEMO.has(key)) box.replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
+    memoLoad(key, () => run('getHistory', { memberId: mid, from: r.from, to: r.to }), res => {
+      if ($('histMember').value !== mid || S.view !== 'member' || histRangeKey() !== r.from + '|' + r.to) return;
       HIST.member = takeHistory(res);
       renderMemberHistory();
     }, HIST_FRESH_MS).catch(showError);
@@ -2312,8 +2604,8 @@
   function renderMemberHistory() {
     if (!HIST.member) return;
     const rows = HIST.member.filter(inPeriod);
-    setHistCount(rows.length, HIST.member.length);
-    if (!rows.length) { $('memberBody').replaceChildren(el('div', { class: 'empty-box' }, HIST.member.length ? 'この期間の記録はありません' : 'まだ記録がありません')); return; }
+    setHistCount(rows.length);
+    if (!rows.length) { $('memberBody').replaceChildren(el('div', { class: 'empty-box' }, 'この期間の記録はありません（前の記録は「前年度も見る」や「すべて」で見られます）')); return; }
     $('memberBody').replaceChildren(el('table', { class: 'hist' },
       el('thead', {}, el('tr', {}, ...['日付', 'テーマ', '出欠', '予定', 'やったこと・振り返り', '次回やること'].map(h => el('th', {}, h)))),
       el('tbody', {}, ...rows.map(r => el('tr', {},
@@ -2329,9 +2621,11 @@
     const box = $('themeBody');
     HIST.theme = null;
     if (!tid) { box.replaceChildren(el('div', { class: 'empty-box' }, 'テーマを選んでください')); return; }
-    if (!MEMO.has('t:' + tid)) box.replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
-    memoLoad('t:' + tid, () => run('getHistory', { themeId: tid }), res => {
-      if ($('histTheme').value !== tid || S.view !== 'theme') return;
+    const r = histRange();
+    const key = 't:' + tid + '|' + r.from + '|' + r.to;
+    if (!MEMO.has(key)) box.replaceChildren(el('div', { class: 'empty-box' }, '読み込み中…'));
+    memoLoad(key, () => run('getHistory', { themeId: tid, from: r.from, to: r.to }), res => {
+      if ($('histTheme').value !== tid || S.view !== 'theme' || histRangeKey() !== r.from + '|' + r.to) return;
       HIST.theme = takeHistory(res);
       renderThemeHistory();
     }, HIST_FRESH_MS).catch(showError);
@@ -2340,17 +2634,16 @@
   function renderThemeHistory() {
     if (!HIST.theme) return;
     const rows = HIST.theme.filter(inPeriod);
-    setHistCount(rows.length, HIST.theme.length);
+    setHistCount(rows.length);
     if (!rows.length) {
-      $('themeBody').replaceChildren(el('div', { class: 'empty-box' }, HIST.theme.length ? 'この期間の記録はありません'
-        : 'このテーマの記録はまだありません（日誌の行でテーマが選ばれた記録が表示されます）'));
+      $('themeBody').replaceChildren(el('div', { class: 'empty-box' }, 'この期間の記録はありません（前の記録は「前年度も見る」や「すべて」で見られます。日誌の行でテーマが選ばれた記録が表示されます）'));
       return;
     }
     $('themeBody').replaceChildren(el('table', { class: 'hist' },
       el('thead', {}, el('tr', {}, ...['日付', '部員', '予定', 'やったこと・振り返り', '次回やること'].map(h => el('th', {}, h)))),
       el('tbody', {}, ...rows.map(r => el('tr', {},
         el('td', { class: 'd' }, dateLink(r.date)),
-        el('td', { class: 'd' }, S.boot.names[r.memberId] || r.memberId),
+        el('td', { class: 'd' }, memberName(r.memberId)),
         ...histCells(r))))));
     markVisibleRead($('themeBody'));
   }
@@ -2520,7 +2813,7 @@
     $('tmList').replaceChildren(...S.boot.themes.map(t => el('div', {
       class: 'tm-row' + (t.state === '完了' ? ' done' : '') + (t.id === editingId ? ' editing' : '') },
       el('span', { class: 'swatch', style: `background:${t._color}` }),
-      el('span', { class: 'grow' }, t.name, (t.leaders || []).length ? el('span', { class: 'hint' }, '　リーダー：' + t.leaders.map(id => S.boot.names[id] || id).join('・')) : null),
+      el('span', { class: 'grow' }, t.name, (t.leaders || []).length ? el('span', { class: 'hint' }, '　リーダー：' + t.leaders.map(memberName).join('・')) : null),
       el('span', { class: 'tag' }, t.state || '－'),
       el('span', { class: 'hint' }, t.order !== '' ? `順 ${t.order}` : ''),
       el('button', { type: 'button', class: 'linkbtn', onclick: () => editThemeForm(t) }, '編集'))));
@@ -2897,7 +3190,7 @@
   const TK_KIND_ICON = { '依頼': '🙋', 'むずかしい': '↩', '外れた': '➖', '完了': '✅', '困っている': '🆘', 'やってみたい': '✋' };
 
   function taskName(id) {
-    return S.boot.names[id] || (S.memberById.get(id) || {}).name || id;
+    return memberName(id);
   }
 
   function setTasks(list) {
@@ -4632,7 +4925,7 @@
     $('tkFState').value = t ? t.state : '未着手';
     $('tkFState').disabled = !t || !t.canWork;
     Array.from($('tkFState').options).forEach(o => { o.disabled = o.value === '中止' && !(t && t.canManage); });
-    $('tkHistory').replaceChildren(t ? el('p', { class: 'hint' }, `${t.created ? t.created + ' ' : ''}${t.createdByName || ''}さんが作成`) : '');
+    $('tkHistory').replaceChildren(t ? el('p', { class: 'hint' }, `${t.created ? t.created + ' ' : ''}${t.createdByName ? t.createdByName + 'さんが' : ''}作成`) : '');
     $('tkHistBtn').hidden = !t;
     $('tkDelete').hidden = !(t && t.canManage);
     $('tkSave').textContent = t ? '保存' : '足す';
@@ -4781,8 +5074,14 @@
       onPeriodChange();
     } }, p.label)));
     ['histFrom', 'histTo'].forEach(id => $(id).addEventListener('change', onPeriodChange));
+
+    const fy = periodPresets(S.boot.today).find(p => p.label === '今年度');
+    if (!$('histFrom').value && !$('histTo').value) { $('histFrom').value = fy.from; $('histTo').value = fy.to; }
     onPeriodChange();
   }
+
+  function histRange() { return { from: $('histFrom').value || '', to: $('histTo').value || '' }; }
+  function histRangeKey() { const r = histRange(); return r.from + '|' + r.to; }
 
   function onPeriodChange() {
     const from = $('histFrom').value;
@@ -4791,8 +5090,9 @@
     const presets = periodPresets(S.boot.today);
     $('periodPresets').querySelectorAll('button').forEach((b, i) =>
       b.classList.toggle('is-active', presets[i].from === from && presets[i].to === to));
-    if (S.view === 'member') renderMemberHistory();
-    if (S.view === 'theme') renderThemeHistory();
+
+    if (S.view === 'member') loadMemberHistory();
+    if (S.view === 'theme') loadThemeHistory();
   }
 
   function inPeriod(r) {
@@ -4801,8 +5101,20 @@
     return (!from || r.date >= from) && (!to || r.date <= to);
   }
 
-  function setHistCount(shown, total) {
-    $('histCount').textContent = shown === total ? `${total}件` : `${shown}件（全${total}件）`;
+  function setHistCount(shown) {
+    const box = $('histCount');
+    box.replaceChildren(`${shown}件`);
+
+    const p = periodPresets(S.boot.today);
+    const fy = p.find(x => x.label === '今年度'), py = p.find(x => x.label === '前年度');
+    const r = histRange();
+    if (r.from === fy.from && r.to === fy.to) {
+      box.append(' ', el('button', { type: 'button', class: 'linkbtn', onclick: () => {
+        $('histFrom').value = py.from;
+        $('histTo').value = fy.to;
+        onPeriodChange();
+      } }, '前年度も見る'));
+    }
   }
 
   function dateLink(key) {

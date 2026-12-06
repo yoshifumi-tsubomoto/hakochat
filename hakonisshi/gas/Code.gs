@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/12/5 19:35:47 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/12/6 23:45:58 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const SHEET = {
@@ -151,7 +151,11 @@ function ensureConfigDefaults_(ss) {
 }
 
 function getConfig() {
-  const values = SpreadsheetApp.getActive().getSheetByName(SHEET.CONFIG).getDataRange().getValues();
+  return memo_("config", getConfig0_);
+}
+
+function getConfig0_() {
+  const values = sheetValues_(SHEET.CONFIG);
   const cfg = {};
   values.slice(1).forEach(r => { if (r[0]) cfg[String(r[0]).trim()] = r[1]; });
   return cfg;
@@ -240,6 +244,14 @@ const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
 const ANNUAL_HEADERS = ['月', '日', '曜', '行事1', '行事2', '活動予定', '時間', '活動場所', '備  考'];
 
 function syncActivityDays(quiet) {
+  try {
+    return syncActivityDays0_(quiet);
+  } finally {
+    sheetChanged_(SHEET.DAYS); // 表のキャッシュを捨てる
+  }
+}
+
+function syncActivityDays0_(quiet) {
   const cfg = getConfig();
   const nendo = Number(cfg['年度']);
   const scheduleId = String(cfg['予定表ID'] || '').trim();
@@ -423,6 +435,8 @@ function syncActivityDaysAuto() {
   syncActivityDays('auto');
 
   try { syncChatAbsence_(); } catch (e) { Logger.log('ハコチャットの欠席連絡を読めませんでした：' + (e && e.message)); }
+
+  try { warmCache_(); } catch (e) { Logger.log('表のキャッシュと日誌の目録を作れませんでした：' + (e && e.message)); }
 }
 
 function syncActivityDaysNightly() {
@@ -748,6 +762,14 @@ function archiveMonthlyView() {
 }
 
 function setConfigValue_(key, value) {
+  try {
+    return setConfigValue_0_(key, value);
+  } finally {
+    sheetChanged_(SHEET.CONFIG); // 表のキャッシュを捨てる
+  }
+}
+
+function setConfigValue_0_(key, value) {
   const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.CONFIG);
   const last = sh.getLastRow();
   const keys = last > 1 ? sh.getRange(2, 1, last - 1, 1).getValues().map(r => String(r[0]).trim()) : [];
@@ -1041,18 +1063,93 @@ const TZ = 'Asia/Tokyo';
 const LOG_FIELDS = { themeId: 3, plan: 4, done: 5, next: 6, attend: 7, items: 8 }; // 日誌シートの列番号
 const ATTEND_OPTIONS = ['出席', '欠席', '遅刻', '早退'];
 
-function doGet() {
-  return HtmlService.createTemplateFromFile('index').evaluate()
+function doGet(e) {
+  const t0 = Date.now();
+  const t = HtmlService.createTemplateFromFile('index');
+  let boot = '', old = false, show = false;
+  try {
+    const p = (e && e.parameter) || {};
+    old = p.perf === 'old';
+    show = old || p.perf === 'show'; // ?perf=show：先生でなくても「⏱」を出す（開発版で部員として確かめるとき）
+    if (!old) {
+      const b = getBootstrap({ date: (!p.view || p.view === 'day') ? String(p.date || '') : '' });
+      boot = JSON.stringify(b).replace(/</g, '\\u003c');
+    }
+  } catch (err) {
+    console.error('doGet bootstrap: ' + (err && err.message));
+    boot = '';
+  }
+  t.bootJson = boot;
+
+  t.perfJson = JSON.stringify({ start: t0, prep: Date.now() - t0, end: 'DOGET_END_MARK', old, show });
+  const out = t.evaluate();
+  out.setContent(out.getContent().replace('"DOGET_END_MARK"', String(Date.now())));
+  return out
     .setTitle(getAppSettings_().appName)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+let PERF_ = null;
+let MEMO_ = null;
+
+function perfStart_(api, old) {
+  if (PERF_) return false; // すでに計っている（getBootstrap の中の getDay など）
+  PERF_ = { api, t0: Date.now(), last: Date.now(), reads: {}, calls: 0, rows: 0 };
+  MEMO_ = old ? null : {}; // old：直す前と同じく、メモを使わない
+  return true;
+}
+
+function perfRead_(name, rows) {
+  if (!PERF_) return;
+
+  const now = Date.now();
+  const r = PERF_.reads[name] = PERF_.reads[name] || { rows: 0, ms: 0 };
+  r.rows += rows;
+  r.ms += now - PERF_.last;
+  PERF_.last = now;
+  PERF_.calls++;
+  PERF_.rows += rows;
+}
+
+function perfEnd_(own, result) {
+  if (!own || !PERF_) return result;
+  const p = PERF_;
+  PERF_ = null;
+  MEMO_ = null;
+  let bytes = 0;
+  try { bytes = JSON.stringify(result).length; } catch (e) { bytes = -1; }
+  const end = Date.now();
+  const out = { api: p.api, ms: end - p.t0, end, rows: p.rows, calls: p.calls, bytes, reads: p.reads }; // end：サーバーの時計（画面の時計とのずれを見積もる）
+  console.log('perf ' + JSON.stringify(out));
+  if (result && typeof result === 'object' && !Array.isArray(result)) result._perf = out;
+  return result;
+}
+
+function measured_(api, fn, old) {
+  const own = perfStart_(api, old);
+  try {
+    const res = fn();
+    if (own) tblFlush_();
+    return perfEnd_(own, res);
+  } finally {
+    if (own) { PERF_ = null; MEMO_ = null; }
+  }
+}
+
+function memo_(key, fn) {
+  if (!MEMO_) return fn();
+  if (!(key in MEMO_)) MEMO_[key] = fn();
+  return MEMO_[key];
 }
 
 function include(name) {
   return HtmlService.createHtmlOutputFromFile(name).getContent();
 }
 
+const DKEY_MEMO_ = {};
 function dkey_(d) {
-  return Utilities.formatDate(d, TZ, 'yyyy-MM-dd');
+  const t = d.getTime();
+  return DKEY_MEMO_[t] || (DKEY_MEMO_[t] = Utilities.formatDate(d, TZ, 'yyyy-MM-dd'));
 }
 
 function parseKey_(key) {
@@ -1062,34 +1159,252 @@ function parseKey_(key) {
 }
 
 function readTable_(name) {
-  const values = SpreadsheetApp.getActive().getSheetByName(name).getDataRange().getValues();
-  const headers = values[0];
-  return values.slice(1).map(r => {
-    const o = {};
-    headers.forEach((h, i) => { o[h] = r[i]; });
-    return o;
+  return memo_('table:' + name, () => {
+    const values = sheetValues_(name);
+    const headers = values[0];
+    return values.slice(1).map(r => {
+      const o = {};
+      headers.forEach((h, i) => { o[h] = r[i]; });
+      return o;
+    });
   });
 }
 
+let MDHM_FAST_ = null;
+function mdhm_(d) {
+  if (MDHM_FAST_ === null) MDHM_FAST_ = Session.getScriptTimeZone() === TZ;
+  if (!MDHM_FAST_) return Utilities.formatDate(d, TZ, 'M/d HH:mm');
+  const p = n => (n < 10 ? '0' : '') + n;
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+function dkeyCached_(d) {
+  return d instanceof Date ? dkey_(d) : '';
+}
+
+function logRow_(r, row) {
+  return {
+    row,
+    date: dkeyCached_(r[0]),
+    memberId: String(r[1]),
+    themeId: String(r[2]),
+    plan: String(r[3]),
+    done: String(r[4]),
+    next: String(r[5]),
+    attend: String(r[6]),
+    items: String(r[7]),
+    updatedBy: String(r[8]),
+    updatedAt: r[9] instanceof Date ? mdhm_(r[9]) : '',
+  };
+}
+
 function readLog_() {
+  return memo_('log', () => {
+    const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.LOG);
+    if (sh.getLastRow() < 2) return [];
+    const values = sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS[SHEET.LOG].length).getValues();
+    perfRead_(SHEET.LOG, values.length);
+    return values.map((r, i) => logRow_(r, i + 2))
+      .filter(r => r.date && r.memberId)
+      .map(markSlot_());
+  });
+}
+
+const TBL_PREFIX_ = 'tv1:';
+const TBL_TTL_ = 2 * 60 * 60; // 毎時の同期で読み直して置き直す（warmCache_）ので、ふだんは切れない
+const TBL_MAX_ = 900000; // これより大きい表はキャッシュしない
+const TBL_SHEETS_ = () => [SHEET.CONFIG, SHEET.MEMBERS, SHEET.THEMES, SHEET.BELONG, SHEET.DAYS, SHEET.PLAN, SHEET.COMMENT,
+  SHEET.READ, SHEET.MILESTONE, SHEET.TASK, SHEET.TASKLOG, SHEET.TASKNOTIF, SHEET.TASKTIME, SHEET.HIDDEN, SHEET.AVAIL, SHEET.TEAMPLAN];
+
+function sheetValues_(name) {
+  if (!MEMO_) return readSheetValues_(name);
+  const key = 'vals:' + name;
+  if (key in MEMO_) return MEMO_[key];
+  if (!MEMO_.tbl) MEMO_.tbl = tblLoadAll_();
+  let v = null;
+  const s = MEMO_.tbl[name];
+  if (s) {
+    try { v = JSON.parse(s, (k, x) => (x && typeof x === 'object' && x.$d !== undefined ? new Date(x.$d) : x)); } catch (e) { v = null; }
+    if (v) perfRead_(name + '(キャッシュ)', 0);
+  }
+  if (!v) {
+    v = readSheetValues_(name);
+    if (v && TBL_SHEETS_().includes(name)) (MEMO_.tblPut = MEMO_.tblPut || {})[name] = v;
+  }
+  MEMO_[key] = v;
+  return v;
+}
+
+function sheetRows_(name, width) {
+  const v = sheetValues_(name);
+  if (!v || v.length < 2) return [];
+  return v.slice(1).map(r => {
+    if (r.length >= width) return r.length === width ? r : r.slice(0, width);
+    return r.concat(new Array(width - r.length).fill(''));
+  });
+}
+
+function readSheetValues_(name) {
+  const sh = SpreadsheetApp.getActive().getSheetByName(name);
+  if (!sh) return null;
+  const v = sh.getDataRange().getValues();
+  perfRead_(name, v.length);
+  return v;
+}
+
+function tblLoadAll_() {
+  const out = {};
+  try {
+    const c = CacheService.getScriptCache();
+    const heads = c.getAll(TBL_SHEETS_().map(n => TBL_PREFIX_ + n));
+    const keys = [];
+    Object.keys(heads).forEach(k => { for (let i = 0; i < Number(heads[k]); i++) keys.push(k + '.' + i); });
+    const parts = keys.length ? c.getAll(keys) : {};
+    Object.keys(heads).forEach(k => {
+      let s = '';
+      for (let i = 0; i < Number(heads[k]); i++) {
+        if (parts[k + '.' + i] == null) return;
+        s += parts[k + '.' + i];
+      }
+      out[k.slice(TBL_PREFIX_.length)] = s;
+    });
+  } catch (e) { /* キャッシュが使えなければシートから読む */ }
+  return out;
+}
+
+function tblFlush_() {
+  if (!MEMO_ || !MEMO_.tblPut) return;
+  const map = {};
+  Object.keys(MEMO_.tblPut).forEach(name => {
+    const s = JSON.stringify(MEMO_.tblPut[name].map(r => r.map(x => (x instanceof Date ? { $d: x.getTime() } : x))));
+    if (s.length > TBL_MAX_) return;
+    const size = 90000, n = Math.ceil(s.length / size) || 1;
+    map[TBL_PREFIX_ + name] = String(n);
+    for (let i = 0; i < n; i++) map[TBL_PREFIX_ + name + '.' + i] = s.slice(i * size, (i + 1) * size);
+  });
+  MEMO_.tblPut = null;
+  try { if (Object.keys(map).length) CacheService.getScriptCache().putAll(map, TBL_TTL_); } catch (e) { /* 置けなくてもよい */ }
+}
+
+function warmCache_() {
+  measured_('warmCache', () => {
+    MEMO_.tbl = {}; // キャッシュは使わず、シートから読む
+    TBL_SHEETS_().forEach(n => sheetValues_(n));
+    logIndex_(true);
+    return {};
+  });
+}
+
+function sheetChanged_(...names) {
+  try {
+    const list = names.length ? names : TBL_SHEETS_();
+    CacheService.getScriptCache().removeAll(list.map(n => TBL_PREFIX_ + n));
+  } catch (e) { /* 10分で切れる */ }
+}
+
+function onEdit(e) {
+  try {
+    const name = e && e.range ? e.range.getSheet().getName() : '';
+    if (name && name !== SHEET.LOG) sheetChanged_(name);
+  } catch (err) { /* 10分で切れる */ }
+}
+
+const LOGIDX_KEY_ = 'logIdx1';
+
+function logIndex_(rebuild) {
+  if (!rebuild && MEMO_ && MEMO_.logIdx) return MEMO_.logIdx;
   const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.LOG);
-  if (sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS[SHEET.LOG].length).getValues()
-    .map((r, i) => ({
-      row: i + 2,
-      date: r[0] instanceof Date ? dkey_(r[0]) : '',
-      memberId: String(r[1]),
-      themeId: String(r[2]),
-      plan: String(r[3]),
-      done: String(r[4]),
-      next: String(r[5]),
-      attend: String(r[6]),
-      items: String(r[7]),
-      updatedBy: String(r[8]),
-      updatedAt: r[9] instanceof Date ? Utilities.formatDate(r[9], TZ, 'M/d HH:mm') : '',
-    }))
-    .filter(r => r.date && r.memberId)
-    .map(markSlot_());
+  const last = sh.getLastRow();
+  let idx = rebuild ? null : cacheGetJson_(LOGIDX_KEY_);
+  if (!idx || !idx.d || last < idx.n) idx = { n: 1, d: {} };
+  if (last > idx.n) {
+    const vals = sh.getRange(idx.n + 1, 1, last - idx.n, 1).getValues();
+    perfRead_(SHEET.LOG + '(日付の列)', vals.length);
+    vals.forEach((r, i) => {
+      const k = dkeyCached_(r[0]);
+      if (!k) return;
+      const row = idx.n + 1 + i;
+      const runs = idx.d[k] || (idx.d[k] = []);
+      const lr = runs[runs.length - 1];
+      if (lr && lr[1] === row - 1) lr[1] = row; else runs.push([row, row]);
+    });
+    idx.n = last;
+    cachePutJson_(LOGIDX_KEY_, idx, 6 * 60 * 60);
+  }
+  if (MEMO_) MEMO_.logIdx = idx;
+  return idx;
+}
+
+function rebuildLogIndex_() {
+  logIndex_(true);
+}
+
+function readLogDates_(dates, full, retried) {
+  const idx = logIndex_(!!retried);
+  const want = new Set(dates);
+  const runs = [];
+  dates.forEach(k => (idx.d[k] || []).forEach(r => runs.push(r)));
+  if (!runs.length) return [];
+  runs.sort((a, b) => a[0] - b[0]);
+
+  let blocks = [];
+  runs.forEach(r => {
+    const b = blocks[blocks.length - 1];
+    if (b && r[0] - b[1] <= 60) b[1] = Math.max(b[1], r[1]); else blocks.push([r[0], r[1]]);
+  });
+  if (blocks.length > 8) blocks = [[blocks[0][0], blocks[blocks.length - 1][1]]];
+  const expected = runs.reduce((s, r) => s + r[1] - r[0] + 1, 0);
+  const width = full ? HEADERS[SHEET.LOG].length : 7;
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.LOG);
+  const out = [];
+  let found = 0;
+  blocks.forEach(([a, b]) => {
+    if (a > idx.n) return;
+    const vals = sh.getRange(a, 1, Math.min(b, idx.n) - a + 1, width).getValues();
+    perfRead_(SHEET.LOG + (full ? '(その日)' : '(その日・細い列)'), vals.length);
+    vals.forEach((r, i) => {
+      const k = dkeyCached_(r[0]);
+      if (!want.has(k)) return;
+      found++;
+      if (!String(r[1])) return;
+      if (full) out.push(logRow_(r, a + i));
+      else out.push({ row: a + i, date: k, memberId: String(r[1]), themeId: String(r[2]), plan: String(r[3]), done: String(r[4]), next: String(r[5]), attend: String(r[6]) });
+    });
+  });
+  if (found !== expected && !retried) return readLogDates_(dates, full, true); // 目録が古い → 作り直して読み直す
+  return out.sort((x, y) => x.row - y.row);
+}
+
+function logDates_() {
+  return Object.keys(logIndex_().d).sort();
+}
+
+function cachePutJson_(key, obj, sec) {
+  const s = JSON.stringify(obj);
+  const size = 90000;
+  const n = Math.ceil(s.length / size) || 1;
+  const map = { [key]: String(n) };
+  for (let i = 0; i < n; i++) map[key + '.' + i] = s.slice(i * size, (i + 1) * size);
+  try { CacheService.getScriptCache().putAll(map, sec); } catch (e) { /* 置けなくても、次に作り直すだけ */ }
+}
+
+function cacheGetJson_(key) {
+  try {
+    const c = CacheService.getScriptCache();
+    const n = Number(c.get(key));
+    if (!n) return null;
+    const keys = [];
+    for (let i = 0; i < n; i++) keys.push(key + '.' + i);
+    const got = c.getAll(keys);
+    let s = '';
+    for (let i = 0; i < n; i++) {
+      if (got[key + '.' + i] == null) return null;
+      s += got[key + '.' + i];
+    }
+    return JSON.parse(s);
+  } catch (e) {
+    return null;
+  }
 }
 
 function markSlot_() {
@@ -1125,7 +1440,12 @@ function currentUser_(members, cfg) {
   };
 }
 
-function getBootstrap() {
+function getBootstrap(opt) {
+  opt = opt || {};
+  return measured_('getBootstrap', () => bootstrap_(opt), opt.old);
+}
+
+function bootstrap_(opt) {
   ensureTimeZone_();
   const cfg = getConfig();
   const allMembers = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名']);
@@ -1135,9 +1455,12 @@ function getBootstrap() {
 
   const memberThemes = readBelongMap_(students, themes);
 
-  const logRows = readLog_();
+  const today = dkey_(new Date());
+  const logDates = opt.old ? null : logDates_();
+  const logRows = opt.old ? readLog_() : logDates.map(date => ({ date }));
   const calendar = calendarDays_(); // 活動のない日も含めた全部の日（班の予定表）
   const days = bootDays_(logRows, calendar);
+  const absentRows = opt.old ? logRows : readLogDates_(logDates.filter(d => d >= today), false);
 
   const names = {};
   allMembers.filter(m => m['区分'] !== '教員').forEach(m => { names[String(m['部員ID'])] = normalizeName(m['氏名']); });
@@ -1163,7 +1486,7 @@ function getBootstrap() {
     taskNotifs: taskNotifs_(me.email),
     avail: availView_(me),          // 都合（使える時間の例外）
     availHours: availHours_(cfg),   // 活動日1日あたりの使える時間（平日・休日）
-    absent: futureAbsent_(logRows), // これからの日の欠席
+    absent: futureAbsent_(absentRows), // これからの日の欠席
     taskAssignAll: String(cfg['担当を変えられる人'] || '全員').trim() !== 'リーダーと先生', // タスクの担当をだれでも変えられるか
     appSettings: me.isTeacher ? Object.assign(getAppSettings_(), teacherAppSettings_()) : getAppSettings_(),
     appUrl: ScriptApp.getService().getUrl() || '', // 「この日のリンク」用（CHATなどに貼る）
@@ -1178,7 +1501,23 @@ function getBootstrap() {
     eventNames: eventNames_(cfg),           // 行事の列の名前（行事1・行事2）
     today: dkey_(new Date()),
     attendOptions: ATTEND_OPTIONS,
+    firstDay: opt.old ? null : firstDay_(days, opt.date), // 最初に開く日の中身（画面がもう1回読みに行かなくてよいように）
   };
+}
+
+function firstDay_(days, key) {
+  try {
+    if (!days.length) return null;
+    if (!/^d{4}-d{2}-d{2}$/.test(String(key || ''))) key = dkey_(new Date());
+    let d = days.find(x => x.date === key);
+    if (!d) {
+      const past = days.filter(x => x.date < key);
+      d = past.length ? past[past.length - 1] : days[0];
+    }
+    return getDay(d.date, { lite: true });
+  } catch (e) {
+    return null; // 画面の側で読み直す
+  }
 }
 
 function bootDays_(logRows, calendar) {
@@ -1221,9 +1560,17 @@ function todayRowOfAnnual_(sh, tz) {
   return 0;
 }
 
-function getDay(dateKey) {
+const PREV_NEXT_DAYS = 40;
+
+function getDay(dateKey, opt) {
+  opt = opt || {};
+  return measured_('getDay', () => getDay_(dateKey, opt), opt.old);
+}
+
+function getDay_(dateKey, opt) {
   parseKey_(dateKey);
-  const rows = readLog_();
+
+  const rows = opt.old ? readLog_() : readLogDates_(logDates_().filter(d => d < dateKey).slice(-PREV_NEXT_DAYS), false);
 
   const prevNext = {};
   rows.forEach(r => {
@@ -1233,25 +1580,29 @@ function getDay(dateKey) {
     if (!cur || cur.date < r.date) prevNext[k] = { date: r.date, text: r.next };
   });
   const plan = readDayPlans_().get(dateKey);
-  const cm = commentsFor_(c => c.date === dateKey, me_());
-  return {
+  const me = me_();
+  const cm = commentsFor_(c => c.date === dateKey, me);
+  const out = {
     date: dateKey,
-    entries: rows.filter(r => r.date === dateKey).map(stripRow_),
+    entries: (opt.old ? rows.filter(r => r.date === dateKey) : readLogDates_([dateKey], true).map(markSlot_())).map(stripRow_),
     prevNext,
     dayPlan: plan ? plan.text : '',
     comments: cm.comments,
     notifs: cm.notifs,
-    tasks: getTasks(),              // 30秒ごとの読み込みで、タスクと知らせも新しくする
-    taskNotifs: taskNotifs_(me_().email),
-    teamPlans: teamPlansView_(),    // 班の予定もほかの人が書き換えるので一緒に新しくする
   };
+  if (!opt.lite || opt.old) {
+    out.tasks = getTasks();                 // 30秒ごとの読み込みで、タスクと知らせも新しくする
+    out.taskNotifs = taskNotifs_(me.email);
+    out.teamPlans = teamPlansView_();       // 班の予定もほかの人が書き換えるので一緒に新しくする
+  }
+  return out;
 }
 
 function readDayPlans_() {
   const map = new Map();
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.PLAN);
-  if (!sh || sh.getLastRow() < 2) return map;
-  sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach((r, i) => {
+  const vals = sheetRows_(SHEET.PLAN, 2);
+  if (!vals.length) return map;
+  vals.forEach((r, i) => {
     if (r[0] instanceof Date) map.set(dkey_(r[0]), { row: i + 2, text: String(r[1]) });
   });
   return map;
@@ -1274,8 +1625,13 @@ function readBelongMap_(members, themes) {
 }
 
 function getHistory(filter) {
+  return measured_('getHistory', () => getHistory_(filter));
+}
+
+function getHistory_(filter) {
   const belong = filter.themeId ? readBelongMap_() : {};
-  const rows = readLog_().filter(r =>
+
+  const rows = logInRange_(filter.from, filter.to).filter(r =>
     (!filter.memberId || r.memberId === filter.memberId) &&
     (!filter.themeId || r.themeId === filter.themeId ||
       (!r.themeId && (belong[r.memberId] || []).includes(filter.themeId))) &&
@@ -1287,6 +1643,15 @@ function getHistory(filter) {
     comments: cm.comments,
     notifs: cm.notifs,
   };
+}
+
+function logInRange_(from, to) {
+  const ok = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+  from = ok(from) ? from : '';
+  to = ok(to) ? to : '';
+  if (!from && !to) return readLog_();
+  const dates = logDates_().filter(d => (!from || d >= from) && (!to || d <= to));
+  return readLogDates_(dates, true).map(markSlot_());
 }
 
 function stripRow_(r) {
@@ -1316,7 +1681,7 @@ function saveDayPlan(p) {
     sh.getRange(row, 3, 1, 2).setValues([[me.email, now]]);
     return { updatedAt: Utilities.formatDate(now, TZ, 'M/d HH:mm') };
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.PLAN); lock.releaseLock();
   }
 }
 
@@ -1354,7 +1719,7 @@ function saveMemberThemes(p) {
     if (rows.length) sh.getRange(2, 1, rows.length, width).clearContent();
     if (all.length) sh.getRange(2, 1, all.length, width).setValues(all);
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.BELONG); lock.releaseLock();
   }
   return ids;
 }
@@ -1384,7 +1749,7 @@ function saveField(p) {
   lock.waitLock(10000);
   try {
     const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.LOG);
-    const mine = readLog_().filter(r => r.date === p.date && r.memberId === p.memberId);
+    const mine = readLogDates_([p.date], true).map(markSlot_()).filter(r => r.memberId === p.memberId); // その日の行だけ読む
     const main = mine.find(r => !r.slot);
     const now = new Date();
     const addRow = (themeId) => {
@@ -1448,9 +1813,13 @@ function threadKey_(date, memberId, field) {
 }
 
 function readComments_() {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.COMMENT);
-  if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS[SHEET.COMMENT].length).getValues()
+  return memo_("comments", readComments0_);
+}
+
+function readComments0_() {
+  const vals = sheetRows_(SHEET.COMMENT, HEADERS[SHEET.COMMENT].length);
+  if (!vals.length) return [];
+  return vals
     .map((r, i) => ({
       row: i + 2,
       id: String(r[0]),
@@ -1469,9 +1838,9 @@ function readComments_() {
 
 function readMyReads_(email) {
   const map = new Map();
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.READ);
-  if (!sh || sh.getLastRow() < 2 || !email) return map;
-  sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues().forEach((r, i) => {
+  const vals = sheetRows_(SHEET.READ, 3);
+  if (!vals.length || !email) return map;
+  vals.forEach((r, i) => {
     if (String(r[0]).toLowerCase() === email && r[2] instanceof Date) {
       map.set(String(r[1]), { row: i + 2, at: r[2].getTime() });
     }
@@ -1546,7 +1915,7 @@ function addComment(p) {
     sh.getRange(row, 2).setNumberFormat('yyyy/mm/dd');
     sh.getRange(row, 8, 1, 2).setNumberFormat('yyyy/mm/dd hh:mm');
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.COMMENT); lock.releaseLock();
   }
   markRead({ date: p.date, memberId: p.memberId, field: p.field }); // 自分で書いたスレッドは既読
   return commentView_({ id, date: p.date, memberId: p.memberId, field: p.field, text: String(p.text).trim(),
@@ -1554,6 +1923,14 @@ function addComment(p) {
 }
 
 function editComment(p) {
+  try {
+    return editComment0_(p);
+  } finally {
+    sheetChanged_(SHEET.COMMENT); // 表のキャッシュを捨てる
+  }
+}
+
+function editComment0_(p) {
   const me = me_();
   const c = readComments_().find(x => x.id === p.id);
   if (!c) throw new Error('コメントが見つかりません（削除された可能性があります）。');
@@ -1567,6 +1944,14 @@ function editComment(p) {
 }
 
 function deleteComment(p) {
+  try {
+    return deleteComment0_(p);
+  } finally {
+    sheetChanged_(SHEET.COMMENT); // 表のキャッシュを捨てる
+  }
+}
+
+function deleteComment0_(p) {
   const me = me_();
   const c = readComments_().find(x => x.id === p.id);
   if (!c) return true;
@@ -1598,7 +1983,7 @@ function markReadMany(keys) {
       sh.getRange(row, 1, add.length, 3).setValues(add);
     }
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.READ); lock.releaseLock();
   }
   return true;
 }
@@ -1621,7 +2006,7 @@ function markRead(p) {
       sh.getRange(row, 1, 1, 3).setValues([[me.email, key, now]]);
     }
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.READ); lock.releaseLock();
   }
   return true;
 }
@@ -1631,9 +2016,9 @@ const MS_KINDS = ['大会・提出', '目標'];
 const MS_STATES = ['予定', '完了', '中止'];
 
 function readMilestones_() {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.MILESTONE);
-  if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS[SHEET.MILESTONE].length).getValues()
+  const vals = sheetRows_(SHEET.MILESTONE, HEADERS[SHEET.MILESTONE].length);
+  if (!vals.length) return [];
+  return vals
     .map((r, i) => ({
       row: i + 2,
       id: String(r[0]),
@@ -1705,7 +2090,7 @@ function saveMilestone(p) {
     }
     sh.getRange(2, 5, sh.getLastRow() - 1, 1).setNumberFormat('yyyy/mm/dd');
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.MILESTONE); lock.releaseLock();
   }
   return getMilestones();
 }
@@ -1724,12 +2109,20 @@ function setMilestoneState(id, state) {
     sh.getRange(hit.row, 6).setValue(state);
     sh.getRange(hit.row, 9).setValue(new Date());
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.MILESTONE); lock.releaseLock();
   }
   return getMilestones();
 }
 
 function deleteMilestone(id) {
+  try {
+    return deleteMilestone0_(id);
+  } finally {
+    sheetChanged_(SHEET.MILESTONE); // 表のキャッシュを捨てる
+  }
+}
+
+function deleteMilestone0_(id) {
   const me = me_();
   const hit = readMilestones_().find(m => m.id === id);
   if (!hit) return getMilestones();
@@ -1739,12 +2132,15 @@ function deleteMilestone(id) {
 }
 
 function getTimeline(p) {
+  return measured_("getTimeline", () => getTimeline_(p));
+}
+
+function getTimeline_(p) {
   parseKey_(p.from);
   parseKey_(p.to);
   const belong = readBelongMap_();
   const map = {};
-  readLog_().forEach(r => {
-    if (r.date < p.from || r.date > p.to) return;
+  logInRange_(p.from, p.to).forEach(r => { // その期間の日誌だけ読む
     if (!(r.plan.trim() || r.done.trim() || r.next.trim())) return;
     const tids = r.themeId ? [r.themeId] : (belong[r.memberId] || []);
     tids.forEach(t => { (map[t] = map[t] || {})[r.date] = true; });
@@ -1755,9 +2151,9 @@ function getTimeline(p) {
 }
 
 function myHiddenMs_(email) {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.HIDDEN);
-  if (!sh || sh.getLastRow() < 2 || !email) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues()
+  const vals = sheetRows_(SHEET.HIDDEN, 3);
+  if (!vals.length || !email) return [];
+  return vals
     .filter(r => String(r[0]).toLowerCase() === email && String(r[1]) === '締切')
     .map(r => String(r[2]));
 }
@@ -1782,14 +2178,14 @@ function hideMilestone(id, on) {
       sh.deleteRow(i + 2);
     }
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.HIDDEN); lock.releaseLock();
   }
   return myHiddenMs_(me.email);
 }
 
 function calendarDays_() {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.DAYS);
-  if (!sh || sh.getLastRow() < 2) return [];
+  const v = sheetValues_(SHEET.DAYS);
+  if (!v || v.length < 2) return [];
   return readTable_(SHEET.DAYS)
     .filter(d => d['日付'] instanceof Date)
     .map(d => {
@@ -1811,9 +2207,9 @@ function calendarDays_() {
 }
 
 function readTeamPlans_() {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TEAMPLAN);
-  if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues().map((r, i) => ({
+  const vals = sheetRows_(SHEET.TEAMPLAN, 3);
+  if (!vals.length) return [];
+  return vals.map((r, i) => ({
     row: i + 2, date: r[0] instanceof Date ? dkey_(r[0]) : '', themeId: String(r[1] || '').trim(), text: String(r[2] || ''),
   })).filter(p => p.date && p.themeId);
 }
@@ -1836,12 +2232,20 @@ function saveTeamPlan(date, themeId, text) {
   try {
     writeTeamPlan_(String(date), themeId, text, me.email);
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.TEAMPLAN); lock.releaseLock();
   }
   return teamPlansView_();
 }
 
 function writeTeamPlan_(date, themeId, text, email) {
+  try {
+    return writeTeamPlan_0_(date, themeId, text, email);
+  } finally {
+    sheetChanged_(SHEET.TEAMPLAN); // 表のキャッシュを捨てる
+  }
+}
+
+function writeTeamPlan_0_(date, themeId, text, email) {
   const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TEAMPLAN, HEADERS[SHEET.TEAMPLAN]);
   const hit = readTeamPlans_().find(p => p.date === date && p.themeId === themeId);
   if (!text) {
@@ -1856,9 +2260,8 @@ function writeTeamPlan_(date, themeId, text, email) {
 }
 
 function myPref_(email, kind) {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.HIDDEN);
-  if (!sh || sh.getLastRow() < 2 || !email) return null;
-  const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues()
+  if (!email) return null;
+  const rows = sheetRows_(SHEET.HIDDEN, 3)
     .filter(r => String(r[0]).toLowerCase() === email && String(r[1]) === kind);
   return rows.length ? String(rows[0][2]) : null;
 }
@@ -1877,7 +2280,7 @@ function savePref_(kind, value) {
     sh.getRange(row, 1, 1, 4).setValues([[me.email, kind, value, new Date()]]);
     sh.getRange(row, 4).setNumberFormat('yyyy/mm/dd hh:mm');
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.HIDDEN); lock.releaseLock();
   }
 }
 
@@ -1959,7 +2362,7 @@ function saveAnnualDay(p) {
     sh.getRange(row, 4, 1, 6).setValues([[clean(p.event), clean(p.event2), clean(p.plan), clean(p.time), clean(p.place), clean(p.note)]]);
     SpreadsheetApp.flush();
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.DAYS, SHEET.PLAN, SHEET.TEAMPLAN); lock.releaseLock();
   }
   const msg = syncActivityDays(true);
   return { calendar: calendarDays_(), days: bootDays_(), message: msg };
@@ -2113,7 +2516,7 @@ function importSchedule(p) {
       sh.getRange(2, 5, rows.length, 1).setNumberFormat('yyyy/mm/dd hh:mm');
     }
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.DAYS, SHEET.PLAN, SHEET.TEAMPLAN); lock.releaseLock();
   }
   return { teamPlans: teamPlansView_(), fromCols, fromPlans };
 }
@@ -2183,12 +2586,20 @@ function saveTheme(p) {
       writeLeaders(row);
     }
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.THEMES, SHEET.BELONG); lock.releaseLock();
   }
   return listThemes_();
 }
 
 function renameThemeInBelong_(ss, oldName, newName) {
+  try {
+    return renameThemeInBelong_0_(ss, oldName, newName);
+  } finally {
+    sheetChanged_(SHEET.BELONG); // 表のキャッシュを捨てる
+  }
+}
+
+function renameThemeInBelong_0_(ss, oldName, newName) {
   const sh = ss.getSheetByName(SHEET.BELONG);
   if (!sh || sh.getLastRow() < 2) return;
   const range = sh.getRange(2, 2, sh.getLastRow() - 1, 1);
@@ -2204,10 +2615,10 @@ const TASK_COLS = 20;
 const TASK_NOTIF_LIMIT = 30;
 
 function readTasks_() {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASK);
-  if (!sh || sh.getLastRow() < 2) return [];
+  const vals = sheetRows_(SHEET.TASK, TASK_COLS);
+  if (!vals.length) return [];
   const ids = v => String(v || '').split(/[,、\s]+/).map(s => s.trim()).filter(Boolean);
-  return sh.getRange(2, 1, sh.getLastRow() - 1, TASK_COLS).getValues()
+  return vals
     .map((r, i) => ({
       row: i + 2,
       id: String(r[0]),
@@ -2236,6 +2647,14 @@ function readTasks_() {
 }
 
 function writeTask_(sh, t) {
+  try {
+    return writeTask_0_(sh, t);
+  } finally {
+    sheetChanged_(SHEET.TASK); // 表のキャッシュを捨てる
+  }
+}
+
+function writeTask_0_(sh, t) {
   const row = [t.id, t.themeId, t.msId, t.title, t.cond, t.priority, t.assignees.join(','), t.pending.join(','),
     t.wants.join(','), t.est, t.due ? parseKey_(t.due) : '', t.state, t.stuck, t.createdBy,
     t.created ? new Date(t.created) : '', t.updated ? new Date(t.updated) : '', t.doneAt ? new Date(t.doneAt) : '',
@@ -2284,9 +2703,9 @@ function canAssignTask_(ctx, themeId) {
 }
 
 function readTaskHistory_() {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASKLOG);
-  if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 7).getValues().map(r => ({
+  const vals = sheetRows_(SHEET.TASKLOG, 7);
+  if (!vals.length) return [];
+  return vals.map(r => ({
     at: r[0] instanceof Date ? r[0].getTime() : 0,
     email: String(r[1]).toLowerCase(), name: String(r[2]), taskId: String(r[3]),
     action: String(r[4]), before: String(r[5]), after: String(r[6]),
@@ -2344,10 +2763,10 @@ function getTasks(ctx) {
 }
 
 function taskNotifs_(email) {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASKNOTIF);
-  if (!sh || sh.getLastRow() < 2 || !email) return [];
+  const vals = sheetRows_(SHEET.TASKNOTIF, 8);
+  if (!vals.length || !email) return [];
   const old = Date.now() - 7 * 86400000;
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues()
+  return vals
     .filter(r => String(r[2]).toLowerCase() === email && r[1] instanceof Date)
     .map(r => ({ id: String(r[0]), at: r[1].getTime(), kind: String(r[3]), taskId: String(r[4]), text: String(r[5]),
       from: String(r[6]), read: r[7] instanceof Date }))
@@ -2358,6 +2777,14 @@ function taskNotifs_(email) {
 }
 
 function logTask_(ctx, taskId, action, before, after) {
+  try {
+    return logTask_0_(ctx, taskId, action, before, after);
+  } finally {
+    sheetChanged_(SHEET.TASKLOG); // 表のキャッシュを捨てる
+  }
+}
+
+function logTask_0_(ctx, taskId, action, before, after) {
   const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TASKLOG, HEADERS[SHEET.TASKLOG]);
   const row = sh.getLastRow() + 1;
   sh.getRange(row, 2, 1, 6).setNumberFormat('@');
@@ -2367,6 +2794,14 @@ function logTask_(ctx, taskId, action, before, after) {
 }
 
 function notifyTask_(ctx, emails, kind, t, text) {
+  try {
+    return notifyTask_0_(ctx, emails, kind, t, text);
+  } finally {
+    sheetChanged_(SHEET.TASKNOTIF); // 表のキャッシュを捨てる
+  }
+}
+
+function notifyTask_0_(ctx, emails, kind, t, text) {
   const to = Array.from(new Set(emails.filter(e => e && e !== ctx.me.email)));
   if (!to.length) return;
   const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.TASKNOTIF, HEADERS[SHEET.TASKNOTIF]);
@@ -2586,6 +3021,14 @@ function setTaskStuck(id, reason) {
 }
 
 function deleteTask(id) {
+  try {
+    return deleteTask0_(id);
+  } finally {
+    sheetChanged_(SHEET.TASK); // 表のキャッシュを捨てる
+  }
+}
+
+function deleteTask0_(id) {
   const ctx = taskContext_();
   return taskLock_(() => {
     const t = findTask_(id);
@@ -2598,7 +3041,7 @@ function deleteTask(id) {
 
 function getTaskHistory(id) {
   const ctx = taskContext_();
-  const nm = v => String(v).split(',').filter(Boolean).map(x => ctx.name[x] || x).join('・');
+  const nm = v => String(v).split(',').filter(Boolean).map(x => ctx.name[x] || RETIRED_LABEL_).join('・'); // 名簿にいない部員ID＝退会したメンバー
   return readTaskHistory_().filter(h => h.taskId === String(id)).map(h => ({
     at: Utilities.formatDate(new Date(h.at), TZ, 'M/d HH:mm'), name: h.name, action: h.action,
     before: /担当|むずかしい|引き受け|やってみたい/.test(h.action) ? nm(h.before) : h.before,
@@ -2607,6 +3050,14 @@ function getTaskHistory(id) {
 }
 
 function markTaskNotifsRead(ids) {
+  try {
+    return markTaskNotifsRead0_(ids);
+  } finally {
+    sheetChanged_(SHEET.TASKNOTIF); // 表のキャッシュを捨てる
+  }
+}
+
+function markTaskNotifsRead0_(ids) {
   const me = me_();
   if (!me.email || !Array.isArray(ids) || !ids.length) return true;
   const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASKNOTIF);
@@ -2614,6 +3065,7 @@ function markTaskNotifsRead(ids) {
   const want = new Set(ids.map(String));
   const now = new Date();
   taskLock_(() => {
+    if (PERF_) perfRead_(sh.getName(), sh.getLastRow() - 1);
     sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues().forEach((r, i) => {
       if (want.has(String(r[0])) && String(r[2]).toLowerCase() === me.email && !(r[7] instanceof Date)) {
         sh.getRange(i + 2, 8).setValue(now).setNumberFormat('yyyy/mm/dd hh:mm');
@@ -2624,15 +3076,23 @@ function markTaskNotifsRead(ids) {
 }
 
 function readTaskTimes_() {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASKTIME);
-  if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues().map((r, i) => ({
+  const vals = sheetRows_(SHEET.TASKTIME, 4);
+  if (!vals.length) return [];
+  return vals.map((r, i) => ({
     row: i + 2, date: r[0] instanceof Date ? dkey_(r[0]) : '', memberId: String(r[1]), taskId: String(r[2]),
     hours: Number(r[3]) || 0,
   })).filter(r => r.date && r.taskId && r.hours);
 }
 
 function addTaskTime(id, date, hours) {
+  try {
+    return addTaskTime0_(id, date, hours);
+  } finally {
+    sheetChanged_(SHEET.TASKTIME, SHEET.TASK); // 表のキャッシュを捨てる
+  }
+}
+
+function addTaskTime0_(id, date, hours) {
   const ctx = taskContext_();
   const me = ctx.me.memberId;
   if (!me) throw new Error('時間は担当の部員が入れます。');
@@ -2689,9 +3149,9 @@ function availHours_(cfg) {
 }
 
 function readAvail_() {
-  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.AVAIL);
-  if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues().map((r, i) => {
+  const vals = sheetRows_(SHEET.AVAIL, 6);
+  if (!vals.length) return [];
+  return vals.map((r, i) => {
     const h = String(r[2] == null ? '' : r[2]).trim();
     return {
       row: i + 2,
@@ -2752,12 +3212,20 @@ function saveAvail(memberId, rows) {
       sh.getRange(2, 6, all.length, 1).setNumberFormat('yyyy/mm/dd hh:mm');
     }
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.AVAIL); lock.releaseLock();
   }
   return availView_(me);
 }
 
 function addTaskDrafts(p) {
+  try {
+    return addTaskDrafts0_(p);
+  } finally {
+    sheetChanged_(SHEET.TASK, SHEET.TASKLOG); // 表のキャッシュを捨てる
+  }
+}
+
+function addTaskDrafts0_(p) {
   const ctx = taskContext_();
   if (!ctx.me.email || (!ctx.me.memberId && !ctx.me.isTeacher)) throw new Error('タスクは部員と先生だけが足せます。');
   if (!aiConsultOn_()) throw new Error('「AI に相談」は使わない設定になっています。');
@@ -2942,7 +3410,7 @@ function syncChatAbsence_() {
     }
     return { added, removed, skipped };
   } finally {
-    lock.releaseLock();
+    sheetChanged_(SHEET.AVAIL); lock.releaseLock();
   }
 }
 
@@ -2960,8 +3428,122 @@ function clearChatAbsence_() {
     sh.getRange(2, 1, n, 6).clearContent();
     if (next.length) sh.getRange(2, 1, next.length, 6).setValues(next);
   } finally {
+    sheetChanged_(SHEET.AVAIL); lock.releaseLock();
+  }
+}
+
+const RETIRED_LABEL_ = '（退会したメンバー）';
+
+function retireList() {
+  const me = me_();
+  if (!me.isTeacher) throw new Error('先生だけが使えます。');
+  return readTable_(SHEET.MEMBERS)
+    .filter(m => m['部員ID'] && m['区分'] !== '教員')
+    .map(m => ({ id: String(m['部員ID']), name: normalizeName(m['氏名']), grade: String(m['学年'] || ''),
+      enrolled: isEnrolled_(m['在籍']) }))
+    .sort((a, b) => (a.enrolled - b.enrolled) || b.grade.localeCompare(a.grade) || a.id.localeCompare(b.id));
+}
+
+function previewRetire(ids) {
+  return retire_(ids, true);
+}
+
+function retireMembers(ids) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    return retire_(ids, false);
+  } finally {
+    sheetChanged_(); // 表のキャッシュを全部捨てる
     lock.releaseLock();
   }
+}
+
+function retire_(ids, dryRun) {
+  const me = me_();
+  if (!me.isTeacher) throw new Error('先生だけが使えます。');
+  ids = Array.from(new Set((ids || []).map(String).filter(Boolean)));
+  if (!ids.length) throw new Error('部員を選んでください。');
+  const members = readTable_(SHEET.MEMBERS).filter(m => ids.includes(String(m['部員ID'])));
+  if (members.some(m => m['区分'] === '教員')) throw new Error('先生は選べません。');
+  if (members.length !== ids.length) throw new Error('名簿にいない部員が含まれています。画面を開き直してください。');
+
+  const idSet = new Set(ids);
+  const emails = new Set(members.map(m => String(m['メール'] || '').trim().toLowerCase()).filter(Boolean));
+  const names = new Set(members.map(m => normalizeName(m['氏名'])).filter(Boolean));
+  const isEmail = v => emails.has(String(v || '').trim().toLowerCase());
+  const isName = v => names.has(normalizeName(v)) || isEmail(v); // 名前の列には、名前がないときメールが入っている
+  const ss = SpreadsheetApp.getActive();
+  const counts = [];
+
+  const fix = (label, sheetName, cols, drop) => {
+    const sh = ss.getSheetByName(sheetName);
+    if (!sh || sh.getLastRow() < 2) return;
+    const n = sh.getLastRow() - 1;
+    const width = Math.max(sh.getLastColumn(), ...Object.keys(cols || {}).map(Number));
+    const vals = sh.getRange(2, 1, n, width).getValues();
+    let replaced = 0;
+    const dropRows = [];
+    vals.forEach((r, i) => { if (drop && drop(r)) dropRows.push(i + 2); });
+    Object.keys(cols || {}).forEach(c => {
+      const col = Number(c);
+      let changed = false;
+      const out = vals.map((r, i) => {
+        const v = r[col - 1];
+        if (dropRows.includes(i + 2)) return [v];
+        const nv = cols[c](v);
+        if (nv === undefined || nv === v) return [v];
+        changed = true;
+        replaced++;
+        return [nv];
+      });
+      if (changed && !dryRun) sh.getRange(2, col, n, 1).setValues(out);
+    });
+    if (!dryRun) {
+
+      for (let i = dropRows.length - 1; i >= 0;) {
+        let j = i;
+        while (j > 0 && dropRows[j - 1] === dropRows[j] - 1) j--;
+        sh.deleteRows(dropRows[j], dropRows[i] - dropRows[j] + 1);
+        i = j - 1;
+      }
+    }
+    if (replaced || dropRows.length) counts.push({ label, replaced, dropped: dropRows.length });
+  };
+
+  const blankEmail = v => (isEmail(v) ? '' : undefined);
+  const labelName = v => (isName(v) ? RETIRED_LABEL_ : undefined);
+
+  fix('コメント', SHEET.COMMENT, { 6: blankEmail, 7: labelName });
+  fix('タスクの履歴', SHEET.TASKLOG, { 2: blankEmail, 3: labelName });
+
+  const rawNames = members.map(m => String(m['氏名'] || '').trim()).concat(Array.from(names)).filter(x => x.length >= 2);
+  const inText = v => { let t = String(v == null ? '' : v); let hit = false; rawNames.forEach(nm => { if (t.includes(nm)) { t = t.split(nm).join(RETIRED_LABEL_); hit = true; } }); return hit ? t : undefined; };
+  fix('タスクの知らせ', SHEET.TASKNOTIF, { 6: inText, 7: labelName }, r => isEmail(r[2]));
+  fix('タスク', SHEET.TASK, { 14: blankEmail, 18: labelName });
+  fix('日誌の更新者', SHEET.LOG, { 9: blankEmail });
+  fix('都合', SHEET.AVAIL, { 5: blankEmail }, r => idSet.has(String(r[1]).trim()));
+  fix('全体予定の更新者', SHEET.PLAN, { 3: blankEmail });
+  fix('班の予定の更新者', SHEET.TEAMPLAN, { 4: blankEmail });
+  fix('締切・目標の登録者', SHEET.MILESTONE, { 7: blankEmail });
+  fix('既読', SHEET.READ, {}, r => isEmail(r[0]));
+  fix('非表示・画面の設定', SHEET.HIDDEN, {}, r => isEmail(r[0]));
+  fix('所属', SHEET.BELONG, {}, r => names.has(normalizeName(r[0])));
+
+  const tsh = ss.getSheetByName(SHEET.THEMES);
+  if (tsh && tsh.getLastColumn()) {
+    const head = tsh.getRange(1, 1, 1, tsh.getLastColumn()).getValues()[0].map(h => String(h).trim());
+    const cols = {};
+    ['リーダー（正）', 'リーダー（副）'].forEach(h => {
+      const c = head.indexOf(h) + 1;
+      if (c) cols[c] = v => (idSet.has(String(v).trim()) ? '' : undefined);
+    });
+    fix('テーマのリーダー', SHEET.THEMES, cols);
+  }
+
+  fix('名簿（部員）', SHEET.MEMBERS, {}, r => idSet.has(String(r[0]).trim()));
+
+  return { members: members.map(m => normalizeName(m['氏名'])), counts, done: !dryRun };
 }
 
 const APP_DEFAULT_NAME = 'ハコ日誌';
