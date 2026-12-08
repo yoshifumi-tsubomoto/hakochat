@@ -3,7 +3,7 @@
 **すべて、学校の Google アカウントで行います。** 個人のアカウントでは、生徒が使えません。
 
 ## 1. テンプレートをコピーする
-1. [ハコチャットのテンプレート](https://script.google.com/d/17nBVqAu_2ARac0cFdpw30vSRXV9D5NtFf_Foanbm0jXm4zcLUWuARDhe/edit?usp=sharing) を開く
+1. [ハコチャットのテンプレート](https://yoshifumi-tsubomoto.github.io/go/hakochat-template/) を開く
 2. 左の ⓘ（概要）→ 右上の「コピーを作成」
 3. コピーの名前を変える（例：`ハコチャット_本番`）
 4. Google ドライブで、コピーを**先生だけの共有ドライブ**に移す
