@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/12/6 23:45:58 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/12/13 0:18:44 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const SHEET = {
@@ -96,6 +96,7 @@ function onOpen() {
 }
 
 function setupDatabase() {
+  editorOnly_(); // 使ってよい人かを確かめる
   const ss = SpreadsheetApp.getActive();
   Object.keys(HEADERS).forEach(name => ensureSheet_(ss, name, HEADERS[name]));
 
@@ -150,7 +151,7 @@ function ensureConfigDefaults_(ss) {
   if (missing.length) sh.getRange(sh.getLastRow() + 1, 1, missing.length, 3).setValues(missing);
 }
 
-function getConfig() {
+function getConfig_() {
   return memo_("config", getConfig0_);
 }
 
@@ -164,7 +165,7 @@ function getConfig0_() {
 function importMembers_(ss) {
   const sh = ss.getSheetByName(SHEET.MEMBERS);
   if (sh.getLastRow() > 1) return '部員：既存データがあるため取り込みませんでした';
-  const oldId = String(getConfig()['旧日誌ID'] || '').trim();
+  const oldId = String(getConfig_()['旧日誌ID'] || '').trim();
   if (!oldId) return '部員：「部員」シートに名簿を入力してください（部員ID・区分・学年・組・氏名・メール）';
 
   const src = SpreadsheetApp.openById(oldId).getSheetByName('氏名');
@@ -252,7 +253,7 @@ function syncActivityDays(quiet) {
 }
 
 function syncActivityDays0_(quiet) {
-  const cfg = getConfig();
+  const cfg = getConfig_();
   const nendo = Number(cfg['年度']);
   const scheduleId = String(cfg['予定表ID'] || '').trim();
   if (!scheduleId) {
@@ -416,6 +417,7 @@ function readHolidays_(ss) {
 const AUTO_SYNC_HANDLERS = ['syncActivityDaysAuto', 'syncActivityDaysNightly'];
 
 function installHourlyTrigger() {
+  editorOnly_(); // 使ってよい人かを確かめる
   installHourlyTrigger_();
   showMessage_('活動日を1時間ごとに自動同期するよう設定しました。\n年間予定を直すと、1時間以内にアプリに反映されます。急ぐときは「活動日を今すぐ同期」を使ってください。');
 }
@@ -506,7 +508,7 @@ const MONTH_FIRST_ROW = 4; // 月予定のデータ開始行
 const MONTH_ROWS = 31;     // 4〜34行目（35行目より下は「お知らせ」欄）
 
 function scheduleBook_() {
-  const id = String(getConfig()['予定表ID'] || '').trim();
+  const id = String(getConfig_()['予定表ID'] || '').trim();
   if (!id) throw new Error('活動予定表がまだ設定されていません。メニューの「初期設定」から設定してください。');
   return SpreadsheetApp.openById(id);
 }
@@ -529,7 +531,7 @@ function annualHeaders_(cfg) {
 }
 
 function createScheduleBook_(opts) {
-  const cfg = getConfig();
+  const cfg = getConfig_();
   const nendo = Number(opts.nendo || cfg['年度']);
   const name = opts.name || `${opts.orgName ? opts.orgName + ' ' : ''}活動予定表（${nendo}年度）`;
   const ss = SpreadsheetApp.create(name);
@@ -683,7 +685,8 @@ function setMonthlyFormulas_(sh, annualName) {
 }
 
 function createMonthlyView() {
-  const cfg = getConfig();
+  editorOnly_(); // 使ってよい人かを確かめる
+  const cfg = getConfig_();
   const sheetName = String(cfg['予定シート名'] || '年間予定');
   const src = scheduleBook_();
 
@@ -713,6 +716,7 @@ function createMonthlyView() {
 }
 
 function fixMonthlyViewFormat() {
+  editorOnly_(); // 使ってよい人かを確かめる
   const view = scheduleBook_().getSheetByName(MONTHLY_VIEW);
   if (!view) { showMessage_(`「${MONTHLY_VIEW}」シートがありません。先に「月予定シートを作成」を実行してください。`); return; }
   applyMonthlyViewFormat_(view);
@@ -741,6 +745,7 @@ function applyMonthlyViewFormat_(sh) {
 }
 
 function archiveMonthlyView() {
+  editorOnly_(); // 使ってよい人かを確かめる
   const src = scheduleBook_();
   const view = src.getSheetByName(MONTHLY_VIEW);
   if (!view) { showMessage_(`「${MONTHLY_VIEW}」シートがありません。先に「月予定シートを作成」を実行してください。`); return; }
@@ -791,7 +796,8 @@ function openSetupWizard_() {
 }
 
 function setupWizardInfo() {
-  const cfg = getConfig();
+  editorOnly_(); // 使ってよい人かを確かめる
+  const cfg = getConfig_();
   const app = getAppSettings_();
   const [e1, e2] = eventNames_(cfg);
   const id = String(cfg['予定表ID'] || '').trim();
@@ -813,6 +819,7 @@ function setupWizardInfo() {
 }
 
 function setupWizardSave(p) {
+  editorOnly_(); // 使ってよい人かを確かめる
   const clean = v => String(v == null ? '' : v).replace(/[\s　]+/g, ' ').trim();
   const nendo = Number(p.nendo);
   if (!Number.isInteger(nendo) || nendo < 2000 || nendo > 2100) throw new Error('年度は西暦の4けたで入れてください（例：2026）。');
@@ -843,7 +850,7 @@ function setupWizardSave(p) {
     if (!id) throw new Error('活動予定表のURLが読み取れません。スプレッドシートを開いたときのアドレスを貼ってください。');
     let ss;
     try { ss = SpreadsheetApp.openById(id); } catch (e) { throw new Error('活動予定表が開けません。URLと、このアカウントで開けるかを確かめてください。'); }
-    const cfg = getConfig();
+    const cfg = getConfig_();
     const annualName = String(cfg['予定シート名'] || '年間予定');
     const added = [];
     if (!ss.getSheetByName(HOLIDAY_SHEET)) { buildHolidaySheet_(ss, nendo); added.push(HOLIDAY_SHEET); }
@@ -853,11 +860,11 @@ function setupWizardSave(p) {
     scheduleUrl = ss.getUrl();
     msgs.push(`活動予定表「${ss.getName()}」をつなぎました${added.length ? `（${added.join('・')} シートを足しました）` : ''}。`);
   } else {
-    const id = String(getConfig()['予定表ID'] || '').trim();
+    const id = String(getConfig_()['予定表ID'] || '').trim();
     if (id) scheduleUrl = `https://docs.google.com/spreadsheets/d/${id}/edit`;
   }
 
-  if (String(getConfig()['予定表ID'] || '').trim()) {
+  if (String(getConfig_()['予定表ID'] || '').trim()) {
     try { msgs.push(syncActivityDays(true)); } catch (e) { msgs.push('最初の同期でエラー：' + e.message); }
     try { installHourlyTrigger_(); msgs.push('活動日を1時間ごとに自動で同期します。'); } catch (e) { msgs.push('自動同期の設定でエラー：' + e.message); }
   } else {
@@ -986,6 +993,7 @@ function SAFETY_CACHE_KEY_() {
 }
 
 function recheckSafety() {
+  adminOnly_(); // 使ってよい人かを確かめる
   if (!me_().isTeacher) throw new Error('先生だけが使えます。');
   CacheService.getScriptCache().remove(SAFETY_CACHE_KEY_());
   return safetyWarnings_();
@@ -1002,10 +1010,10 @@ function safetyWarnings_() {
 
 function checkSafety_() {
   const out = [];
-  const cfg = getConfig();
+  const cfg = getConfig_();
   const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID']);
   const lower = s => String(s || '').trim().toLowerCase();
-  const students = new Set(members.filter(m => m['区分'] !== '教員').map(m => lower(m['メール'])).filter(Boolean));
+  const students = new Set(members.filter(m => !isStaff_(m)).map(m => lower(m['メール'])).filter(Boolean));
   const teachers = new Set(members.filter(m => m['区分'] === '教員').map(m => lower(m['メール'])).filter(Boolean));
   String(cfg['管理者メール'] || '').split(/[,\s]+/).map(lower).filter(Boolean).forEach(e => teachers.add(e));
   teachers.add(lower(Session.getEffectiveUser().getEmail()));
@@ -1067,8 +1075,17 @@ function doGet(e) {
   const t0 = Date.now();
   const t = HtmlService.createTemplateFromFile('index');
   let boot = '', old = false, show = false;
+
+  const auth = loginInfo_();
   try {
     const p = (e && e.parameter) || {};
+    AUTH_TOKEN_ = String(p.t || '');
+    CALLER_ = null;
+    GATE_OK_ = false;
+    const email = callerEmail_();
+    if (CALLER_.method === 'token') auth.token = AUTH_TOKEN_;
+    if (!email) auth.needLogin = true;
+    if (CALLER_.error) auth.error = CALLER_.error;
     old = p.perf === 'old';
     show = old || p.perf === 'show'; // ?perf=show：先生でなくても「⏱」を出す（開発版で部員として確かめるとき）
     if (!old) {
@@ -1076,12 +1093,13 @@ function doGet(e) {
       boot = JSON.stringify(b).replace(/</g, '\\u003c');
     }
   } catch (err) {
-    console.error('doGet bootstrap: ' + (err && err.message));
+    const msg = String((err && err.message) || err);
+    if (/^LOGIN:/.test(msg)) { auth.needLogin = true; auth.error = msg.slice(6); } else console.error('doGet bootstrap: ' + msg);
     boot = '';
   }
   t.bootJson = boot;
 
-  t.perfJson = JSON.stringify({ start: t0, prep: Date.now() - t0, end: 'DOGET_END_MARK', old, show });
+  t.perfJson = JSON.stringify({ start: t0, prep: Date.now() - t0, end: 'DOGET_END_MARK', old, show, auth }).replace(/</g, '\\u003c');
   const out = t.evaluate();
   out.setContent(out.getContent().replace('"DOGET_END_MARK"', String(Date.now())));
   return out
@@ -1427,29 +1445,124 @@ function isEnrolled_(v) {
   return /^(✓|✔|☑|〇|○|◯|true|1|在籍|はい)$/i.test(String(v == null ? '' : v).trim());
 }
 
+const STAFF_KINDS_ = ['教員', '指導者'];
+function isStaff_(m) { return STAFF_KINDS_.includes(String(m['区分'] || '').trim()); }
+
+let AUTH_TOKEN_ = '';  // この呼び出しで画面が送ってきたトークン
+let CALLER_ = null;    // { email, method: 'auto'|'token'|'none', error }
+let GATE_OK_ = false;
+
+function callerEmail_() {
+  if (CALLER_) return CALLER_.email;
+  let email = (Session.getActiveUser().getEmail() || '').toLowerCase();
+  let method = email ? 'auto' : 'none';
+  let error = '';
+  if (!email && AUTH_TOKEN_) {
+    const r = verifyToken_(AUTH_TOKEN_);
+    if (r.email) { email = String(r.email).toLowerCase(); method = 'token'; } else error = r.error;
+  }
+  CALLER_ = { email, method, error };
+  return email;
+}
+
+function verifyToken_(token) {
+  const secret = PropertiesService.getScriptProperties().getProperty('SHARED_SECRET');
+  if (!secret) return { error: '学校の外からのログインは、まだ使えるようになっていません（先生にお知らせください）。' };
+  const parts = String(token).split('.');
+  if (parts.length !== 2) return { error: 'ログイン情報の形式が正しくありません。もう一度ログインしてください。' };
+  const sig = Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(parts[0], secret));
+  if (sig !== parts[1]) return { error: 'ログイン情報を確かめられませんでした。もう一度ログインしてください。' };
+  let payload;
+  try {
+    payload = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0])).getDataAsString('UTF-8'));
+  } catch (e) {
+    return { error: 'ログイン情報を読み取れません。もう一度ログインしてください。' };
+  }
+  if (!payload.email || !(payload.exp * 1000 > Date.now())) return { error: 'ログインの期限が切れました。もう一度ログインしてください。' };
+  return { email: payload.email };
+}
+
+function gate_() {
+  if (GATE_OK_) return;
+  const email = callerEmail_();
+  if (!email) throw new Error('LOGIN:' + (CALLER_.error || 'ログインしてください。学校の外のアカウントの方は「ログイン」から開いてください。'));
+  if (CALLER_.method === 'token') {
+    const m = readTable_(SHEET.MEMBERS).find(x => String(x['メール'] || '').trim().toLowerCase() === email);
+    if (!m) throw new Error('LOGIN:このアカウント（' + email + '）は、部員・指導者の名簿にありません。先生にお知らせください。');
+  }
+  GATE_OK_ = true;
+}
+
+function adminOnly_() {
+  gate_();
+  const me = me_();
+  if (!me.isTeacher || me.isCoach) throw new Error('この操作は先生だけができます。');
+}
+
+function editorOnly_() {
+  const email = (Session.getActiveUser().getEmail() || '').toLowerCase();
+  const owner = (Session.getEffectiveUser().getEmail() || '').toLowerCase();
+  if (email && email === owner) return;
+  if (email) {
+    const cfg = getConfig_();
+    const admins = String(cfg['管理者メール'] || '').toLowerCase().split(/[,\s]+/).filter(Boolean);
+    const m = readTable_(SHEET.MEMBERS).find(x => String(x['メール'] || '').trim().toLowerCase() === email);
+    if (admins.includes(email) || (m && String(m['区分']).trim() === '教員')) return;
+  }
+  throw new Error('この操作は、先生がスプレッドシートのメニューから行います。');
+}
+
+function apiFns_() {
+  return {
+    addComment, addTaskDrafts, addTaskTime, aiJournal, deleteComment,
+    deleteMilestone, deleteTask, editComment, getBootstrap, getDay,
+    getHistory, getTaskHistory, getTimeline, hideMilestone, importSchedule,
+    markReadMany, markRead, markTaskNotifsRead, previewRetire, previewScheduleImport,
+    recheckSafety, respondTask, retireList, retireMembers, saveAnnualDay,
+    saveAppSettings, saveAvail, saveDayPlan, saveField, saveMemberThemes,
+    saveMilestone, saveScheduleOrder, saveScheduleTeams, saveScheduleWidths, saveTask,
+    saveTeamPlan, saveTheme, setMilestoneState, setTaskRemaining, setTaskState,
+    setTaskStuck, wantTask, loginSettings, loginSecret, saveLoginUrl,
+  };
+}
+
+function api(fn, token, args) {
+  AUTH_TOKEN_ = String(token || '');
+  CALLER_ = null;
+  GATE_OK_ = false;
+  const f = Object.prototype.hasOwnProperty.call(apiFns_(), fn) ? apiFns_()[fn] : null;
+  if (typeof f !== 'function') throw new Error('使えない呼び出しです：' + fn);
+  return f.apply(null, Array.isArray(args) ? args : []);
+}
+
 function currentUser_(members, cfg) {
 
-  const email = (Session.getActiveUser().getEmail() || '').toLowerCase();
+  const email = callerEmail_();
   const admins = String(cfg['管理者メール'] || '').toLowerCase().split(/[,\s]+/).filter(Boolean);
   const m = email ? members.find(x => String(x['メール']).trim().toLowerCase() === email) : null;
+  const kind = m ? String(m['区分'] || '').trim() : '';
+  const admin = !!email && (admins.includes(email) || kind === '教員');
   return {
     email,
-    memberId: m && m['区分'] !== '教員' ? String(m['部員ID']) : '',
+    memberId: m && !isStaff_(m) ? String(m['部員ID']) : '',
     name: m ? normalizeName(m['氏名']) : '',
-    isTeacher: !!email && (admins.includes(email) || (m && m['区分'] === '教員')),
+
+    isTeacher: admin || (!!email && kind === '指導者'),
+    isCoach: !admin && kind === '指導者',
   };
 }
 
 function getBootstrap(opt) {
+  gate_(); // 使ってよい人かを確かめる
   opt = opt || {};
   return measured_('getBootstrap', () => bootstrap_(opt), opt.old);
 }
 
 function bootstrap_(opt) {
   ensureTimeZone_();
-  const cfg = getConfig();
+  const cfg = getConfig_();
   const allMembers = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名']);
-  const students = allMembers.filter(m => m['区分'] !== '教員' && isEnrolled_(m['在籍']));
+  const students = allMembers.filter(m => !isStaff_(m) && isEnrolled_(m['在籍']));
 
   const themes = listThemes_();
 
@@ -1463,11 +1576,11 @@ function bootstrap_(opt) {
   const absentRows = opt.old ? logRows : readLogDates_(logDates.filter(d => d >= today), false);
 
   const names = {};
-  allMembers.filter(m => m['区分'] !== '教員').forEach(m => { names[String(m['部員ID'])] = normalizeName(m['氏名']); });
+  allMembers.filter(m => !isStaff_(m)).forEach(m => { names[String(m['部員ID'])] = normalizeName(m['氏名']); });
 
   const me = currentUser_(allMembers, cfg);
   let warnings = [];
-  if (me.isTeacher) {
+  if (me.isTeacher && !me.isCoach) { // 安全の確認は先生だけ（指導者には出さない）
     try { warnings = safetyWarnings_(); } catch (e) { warnings = []; }
   }
   return {
@@ -1475,20 +1588,20 @@ function bootstrap_(opt) {
     warnings, // 先生だけ：安全の確認の結果
     links: {
       schedule: scheduleLink_(cfg),                                // 年間予定：全員に出す
-      db: me.isTeacher ? SpreadsheetApp.getActive().getUrl() : '', // ハコ日誌DB：先生だけ（生徒には送らない）
+      db: me.isTeacher && !me.isCoach ? SpreadsheetApp.getActive().getUrl() : '', // ハコ日誌DB：先生だけ（生徒には送らない）
     },
     members: students.map(m => ({ id: String(m['部員ID']), name: normalizeName(m['氏名']),
                                   grade: String(m['学年']), weekend: weekendOn_(m['土日']) })),
     names,
-    milestones: getMilestones(),
+    milestones: getMilestones_(),
     hiddenMs: myHiddenMs_(me.email), // 自分の画面だけから隠した締切・目標
-    tasks: getTasks(),
+    tasks: getTasks_(),
     taskNotifs: taskNotifs_(me.email),
     avail: availView_(me),          // 都合（使える時間の例外）
     availHours: availHours_(cfg),   // 活動日1日あたりの使える時間（平日・休日）
     absent: futureAbsent_(absentRows), // これからの日の欠席
     taskAssignAll: String(cfg['担当を変えられる人'] || '全員').trim() !== 'リーダーと先生', // タスクの担当をだれでも変えられるか
-    appSettings: me.isTeacher ? Object.assign(getAppSettings_(), teacherAppSettings_()) : getAppSettings_(),
+    appSettings: me.isTeacher && !me.isCoach ? Object.assign(getAppSettings_(), teacherAppSettings_()) : getAppSettings_(),
     appUrl: ScriptApp.getService().getUrl() || '', // 「この日のリンク」用（CHATなどに貼る）
     themes,
     memberThemes,
@@ -1563,6 +1676,7 @@ function todayRowOfAnnual_(sh, tz) {
 const PREV_NEXT_DAYS = 40;
 
 function getDay(dateKey, opt) {
+  gate_(); // 使ってよい人かを確かめる
   opt = opt || {};
   return measured_('getDay', () => getDay_(dateKey, opt), opt.old);
 }
@@ -1591,7 +1705,7 @@ function getDay_(dateKey, opt) {
     notifs: cm.notifs,
   };
   if (!opt.lite || opt.old) {
-    out.tasks = getTasks();                 // 30秒ごとの読み込みで、タスクと知らせも新しくする
+    out.tasks = getTasks_();                 // 30秒ごとの読み込みで、タスクと知らせも新しくする
     out.taskNotifs = taskNotifs_(me.email);
     out.teamPlans = teamPlansView_();       // 班の予定もほかの人が書き換えるので一緒に新しくする
   }
@@ -1625,6 +1739,7 @@ function readBelongMap_(members, themes) {
 }
 
 function getHistory(filter) {
+  gate_(); // 使ってよい人かを確かめる
   return measured_('getHistory', () => getHistory_(filter));
 }
 
@@ -1661,7 +1776,8 @@ function stripRow_(r) {
 }
 
 function saveDayPlan(p) {
-  const me = currentUser_(readTable_(SHEET.MEMBERS), getConfig());
+  gate_(); // 使ってよい人かを確かめる
+  const me = currentUser_(readTable_(SHEET.MEMBERS), getConfig_());
   if (!me.isTeacher && !me.memberId) throw new Error('全体の予定は部員と先生だけが編集できます。');
   const date = parseKey_(p.date);
   let text = String(p.text == null ? '' : p.text).slice(0, 5000);
@@ -1686,12 +1802,13 @@ function saveDayPlan(p) {
 }
 
 function saveMemberThemes(p) {
-  const cfg = getConfig();
+  gate_(); // 使ってよい人かを確かめる
+  const cfg = getConfig_();
   const members = readTable_(SHEET.MEMBERS);
   const me = currentUser_(members, cfg);
   if (!me.email) throw new Error('ログイン中のアカウントを確認できません。学校のアカウントで開き直してください。');
   if (!me.isTeacher && me.memberId !== p.memberId) throw new Error('自分の所属テーマだけ変更できます。');
-  const m = members.find(x => String(x['部員ID']) === p.memberId && x['区分'] !== '教員');
+  const m = members.find(x => String(x['部員ID']) === p.memberId && !isStaff_(x));
   if (!m) throw new Error('部員が見つかりません。');
 
   const themeName = new Map(readTable_(SHEET.THEMES)
@@ -1727,7 +1844,8 @@ function saveMemberThemes(p) {
 const SLOT_FIELDS = ['plan', 'done', 'next']; // 足した行（別の班の振り返り）で書ける項目
 
 function saveField(p) {
-  const cfg = getConfig();
+  gate_(); // 使ってよい人かを確かめる
+  const cfg = getConfig_();
   const members = readTable_(SHEET.MEMBERS);
   const me = currentUser_(members, cfg);
   if (!me.email) throw new Error('ログイン中のアカウントを確認できません。学校のアカウントで開き直してください。');
@@ -1885,7 +2003,7 @@ function commentsFor_(pred, me) {
 }
 
 function me_() {
-  return currentUser_(readTable_(SHEET.MEMBERS), getConfig());
+  return currentUser_(readTable_(SHEET.MEMBERS), getConfig_());
 }
 
 function cleanText_(text) {
@@ -1895,6 +2013,7 @@ function cleanText_(text) {
 }
 
 function addComment(p) {
+  gate_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.email || (!me.memberId && !me.isTeacher)) throw new Error('コメントは部員と先生だけが書けます。');
   if (!COMMENT_FIELD_RE.test(String(p.field))) throw new Error('コメントできない欄です。');
@@ -1923,6 +2042,7 @@ function addComment(p) {
 }
 
 function editComment(p) {
+  gate_(); // 使ってよい人かを確かめる
   try {
     return editComment0_(p);
   } finally {
@@ -1944,6 +2064,7 @@ function editComment0_(p) {
 }
 
 function deleteComment(p) {
+  gate_(); // 使ってよい人かを確かめる
   try {
     return deleteComment0_(p);
   } finally {
@@ -1961,6 +2082,7 @@ function deleteComment0_(p) {
 }
 
 function markReadMany(keys) {
+  gate_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.email || !Array.isArray(keys) || !keys.length) return false;
   const sh = ensureSheet_(SpreadsheetApp.getActive(), SHEET.READ, HEADERS[SHEET.READ]);
@@ -1989,6 +2111,7 @@ function markReadMany(keys) {
 }
 
 function markRead(p) {
+  gate_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.email) return false;
   const key = threadKey_(p.date, p.memberId, p.field);
@@ -2037,7 +2160,7 @@ function splitThemeIds_(v) {
   return ids.length ? Array.from(new Set(ids)) : [MS_ALL];
 }
 
-function getMilestones() {
+function getMilestones_() {
   return readMilestones_().map(m => ({
     id: m.id, themeIds: m.themeIds, kind: m.kind, title: m.title, due: m.due, state: m.state, memo: m.memo,
   }));
@@ -2051,6 +2174,7 @@ function canEditMilestone_(me, themeIds) {
 }
 
 function saveMilestone(p) {
+  gate_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
   let themeIds = Array.from(new Set((Array.isArray(p.themeIds) ? p.themeIds : [p.themeIds]).map(String).filter(Boolean)));
@@ -2092,10 +2216,11 @@ function saveMilestone(p) {
   } finally {
     sheetChanged_(SHEET.MILESTONE); lock.releaseLock();
   }
-  return getMilestones();
+  return getMilestones_();
 }
 
 function setMilestoneState(id, state) {
+  gate_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
   if (!MS_STATES.includes(state)) throw new Error('状態が正しくありません。');
@@ -2111,10 +2236,11 @@ function setMilestoneState(id, state) {
   } finally {
     sheetChanged_(SHEET.MILESTONE); lock.releaseLock();
   }
-  return getMilestones();
+  return getMilestones_();
 }
 
 function deleteMilestone(id) {
+  gate_(); // 使ってよい人かを確かめる
   try {
     return deleteMilestone0_(id);
   } finally {
@@ -2125,13 +2251,14 @@ function deleteMilestone(id) {
 function deleteMilestone0_(id) {
   const me = me_();
   const hit = readMilestones_().find(m => m.id === id);
-  if (!hit) return getMilestones();
+  if (!hit) return getMilestones_();
   if (!canEditMilestone_(me, hit.themeIds)) throw new Error('この予定は削除できません。');
   SpreadsheetApp.getActive().getSheetByName(SHEET.MILESTONE).getRange(hit.row, 6).setValue('削除');
-  return getMilestones();
+  return getMilestones_();
 }
 
 function getTimeline(p) {
+  gate_(); // 使ってよい人かを確かめる
   return measured_("getTimeline", () => getTimeline_(p));
 }
 
@@ -2159,6 +2286,7 @@ function myHiddenMs_(email) {
 }
 
 function hideMilestone(id, on) {
+  gate_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
   id = String(id);
@@ -2219,6 +2347,7 @@ function teamPlansView_() {
 }
 
 function saveTeamPlan(date, themeId, text) {
+  gate_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
   parseKey_(String(date));
@@ -2290,6 +2419,7 @@ function myScheduleTeams_(email) {
 }
 
 function saveScheduleTeams(ids) {
+  gate_(); // 使ってよい人かを確かめる
   const known = new Set(listThemes_().map(t => t.id));
   const list = (Array.isArray(ids) ? ids : []).map(String).filter(id => known.has(id)).slice(0, 30);
   savePref_('並べる班', list.join(','));
@@ -2302,6 +2432,7 @@ function myScheduleOrder_(email) {
 }
 
 function saveScheduleOrder(ids) {
+  gate_(); // 使ってよい人かを確かめる
   const known = new Set(listThemes_().map(t => t.id));
   const list = (Array.isArray(ids) ? ids : []).map(String).filter(id => known.has(id)).slice(0, 200);
   savePref_('班の並び', list.join(','));
@@ -2313,6 +2444,7 @@ function myScheduleWidths_(email) {
 }
 
 function saveScheduleWidths(widths) {
+  gate_(); // 使ってよい人かを確かめる
   const out = {};
   Object.keys(widths || {}).slice(0, 40).forEach(k => {
     const w = Math.round(Number(widths[k]));
@@ -2347,12 +2479,13 @@ function annualRowOf_(sh, key, nendo) {
 }
 
 function saveAnnualDay(p) {
+  gate_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.isTeacher) throw new Error('活動日と行事は、先生だけが直せます。');
   const key = String(p && p.date || '');
   parseKey_(key);
   const clean = v => { let t = String(v == null ? '' : v).replace(/\r\n/g, '\n').trim().slice(0, 200); if (/^[=+\-@]/.test(t)) t = "'" + t; return t; };
-  const cfg = getConfig();
+  const cfg = getConfig_();
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
@@ -2384,9 +2517,10 @@ function guessTheme_(name, themes) {
 }
 
 function previewScheduleImport() {
+  adminOnly_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.isTeacher) throw new Error('取り込みは先生だけができます。');
-  const cfg = getConfig();
+  const cfg = getConfig_();
   const themes = listThemes_();
   const sh = openAnnualSheet_(cfg);
   const cols = [];
@@ -2440,9 +2574,10 @@ function splitDayPlans_(themes) {
 }
 
 function importSchedule(p) {
+  adminOnly_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.isTeacher) throw new Error('取り込みは先生だけができます。');
-  const cfg = getConfig();
+  const cfg = getConfig_();
   const themes = listThemes_();
   const known = new Set(themes.map(t => t.id));
   const ms = readMilestones_();
@@ -2538,6 +2673,7 @@ function listThemes_() {
 }
 
 function saveTheme(p) {
+  adminOnly_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.isTeacher) throw new Error('テーマの追加・変更は先生だけができます。');
   const name = String(p.name || '').replace(/[\s　]+/g, ' ').trim().slice(0, 50);
@@ -2548,7 +2684,7 @@ function saveTheme(p) {
   if (order !== '' && !Number.isFinite(order)) throw new Error('表示順は数字で入れてください。');
   const color = /^#[0-9a-f]{6}$/i.test(p.color || '') ? p.color : '';
 
-  const students = new Set(readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['区分'] !== '教員').map(m => String(m['部員ID'])));
+  const students = new Set(readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && !isStaff_(m)).map(m => String(m['部員ID'])));
   const lead = (Array.isArray(p.leaders) ? p.leaders : []).slice(0, 2).map(v => String(v || '')).map(v => students.has(v) ? v : '');
   if (lead[0] && lead[0] === lead[1]) lead[1] = '';
   if (!lead[0] && lead[1]) { lead[0] = lead[1]; lead[1] = ''; }
@@ -2667,7 +2803,7 @@ function writeTask_0_(sh, t) {
 
 function taskContext_() {
   const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名']);
-  const cfg = getConfig();
+  const cfg = getConfig_();
   const me = currentUser_(members, cfg);
   const email = {}, name = {};
   members.forEach(m => {
@@ -2682,7 +2818,7 @@ function taskContext_() {
     .map(m => String(m['メール'] || '').trim().toLowerCase()).filter(Boolean))));
   const leaders = {};
   listThemes_().forEach(t => { leaders[t.id] = t.leaders; });
-  const studentIds = new Set(members.filter(m => m['区分'] !== '教員' && isEnrolled_(m['在籍'])).map(m => String(m['部員ID'])));
+  const studentIds = new Set(members.filter(m => !isStaff_(m) && isEnrolled_(m['在籍'])).map(m => String(m['部員ID'])));
   const assignAll = String(cfg['担当を変えられる人'] || '全員').trim() !== 'リーダーと先生';
   return { me, email, name, nameByEmail, teachers, leaders, studentIds, assignAll };
 }
@@ -2735,7 +2871,7 @@ function taskView_(ctx, t, assignedByMe) {
   };
 }
 
-function getTasks(ctx) {
+function getTasks_(ctx) {
   ctx = ctx && ctx.me ? ctx : taskContext_();
   const mine = new Set();
 
@@ -2859,6 +2995,7 @@ function applyAssignees_(ctx, t, next) {
 }
 
 function saveTask(p) {
+  gate_(); // 使ってよい人かを確かめる
   const ctx = taskContext_();
   if (!ctx.me.email || (!ctx.me.memberId && !ctx.me.isTeacher)) throw new Error('タスクは部員と先生だけが足せます。');
   const themeId = String(p.themeId || MS_ALL);
@@ -2920,18 +3057,19 @@ function saveTask(p) {
       applyAssignees_(ctx, t, assignees);
       writeTask_(sh, t);
     }
-    return { tasks: getTasks(ctx) };
+    return { tasks: getTasks_(ctx) };
   });
 }
 
 function setTaskState(id, state) {
+  gate_(); // 使ってよい人かを確かめる
   const ctx = taskContext_();
   if (!TASK_STATES.includes(state)) throw new Error('状態が正しくありません。');
   return taskLock_(() => {
     const t = findTask_(id);
     if (!canWorkTask_(ctx, t)) throw new Error('このタスクの状態は、担当・作った人・リーダー・先生が変えられます。');
     if (state === '中止' && !canManageTask_(ctx, t)) throw new Error('中止にできるのは、作った人・リーダー・先生だけです。');
-    if (t.state === state) return { tasks: getTasks(ctx) };
+    if (t.state === state) return { tasks: getTasks_(ctx) };
     logTask_(ctx, t.id, '状態を変更', t.state, state);
     t.state = state;
 
@@ -2950,16 +3088,17 @@ function setTaskState(id, state) {
     }
     t.updated = Date.now();
     writeTask_(SpreadsheetApp.getActive().getSheetByName(SHEET.TASK), t);
-    return { tasks: getTasks(ctx) };
+    return { tasks: getTasks_(ctx) };
   });
 }
 
 function respondTask(id, accept) {
+  gate_(); // 使ってよい人かを確かめる
   const ctx = taskContext_();
   return taskLock_(() => {
     const t = findTask_(id);
     const me = ctx.me.memberId;
-    if (!me || !t.pending.includes(me)) return { tasks: getTasks(ctx) };
+    if (!me || !t.pending.includes(me)) return { tasks: getTasks_(ctx) };
     t.pending = t.pending.filter(x => x !== me);
     if (accept) {
       logTask_(ctx, t.id, '引き受けた', '', me);
@@ -2972,17 +3111,18 @@ function respondTask(id, accept) {
     }
     t.updated = Date.now();
     writeTask_(SpreadsheetApp.getActive().getSheetByName(SHEET.TASK), t);
-    return { tasks: getTasks(ctx) };
+    return { tasks: getTasks_(ctx) };
   });
 }
 
 function wantTask(id, on) {
+  gate_(); // 使ってよい人かを確かめる
   const ctx = taskContext_();
   const me = ctx.me.memberId;
   if (!me) throw new Error('「やってみたい」は部員だけが押せます。');
   return taskLock_(() => {
     const t = findTask_(id);
-    if (t.assignees.includes(me)) return { tasks: getTasks(ctx) };
+    if (t.assignees.includes(me)) return { tasks: getTasks_(ctx) };
     const has = t.wants.includes(me);
     if (on && !has) {
       t.wants.push(me);
@@ -2993,21 +3133,22 @@ function wantTask(id, on) {
       t.wants = t.wants.filter(x => x !== me);
       logTask_(ctx, t.id, 'やってみたいを取り消し', me, '');
     } else {
-      return { tasks: getTasks(ctx) };
+      return { tasks: getTasks_(ctx) };
     }
     t.updated = Date.now();
     writeTask_(SpreadsheetApp.getActive().getSheetByName(SHEET.TASK), t);
-    return { tasks: getTasks(ctx) };
+    return { tasks: getTasks_(ctx) };
   });
 }
 
 function setTaskStuck(id, reason) {
+  gate_(); // 使ってよい人かを確かめる
   const ctx = taskContext_();
   const text = cleanText_(reason).replace(/\s*\n\s*/g, ' ').slice(0, 60);
   return taskLock_(() => {
     const t = findTask_(id);
     if (!canWorkTask_(ctx, t)) throw new Error('このタスクは、担当・作った人・リーダー・先生が変えられます。');
-    if (t.stuck === text) return { tasks: getTasks(ctx) };
+    if (t.stuck === text) return { tasks: getTasks_(ctx) };
     logTask_(ctx, t.id, text ? '困っている' : '困っているを取り消し', t.stuck, text);
     t.stuck = text;
     if (text) {
@@ -3016,11 +3157,12 @@ function setTaskStuck(id, reason) {
     }
     t.updated = Date.now();
     writeTask_(SpreadsheetApp.getActive().getSheetByName(SHEET.TASK), t);
-    return { tasks: getTasks(ctx) };
+    return { tasks: getTasks_(ctx) };
   });
 }
 
 function deleteTask(id) {
+  gate_(); // 使ってよい人かを確かめる
   try {
     return deleteTask0_(id);
   } finally {
@@ -3035,11 +3177,12 @@ function deleteTask0_(id) {
     if (!canManageTask_(ctx, t)) throw new Error('削除できるのは、作った人・リーダー・先生だけです。');
     logTask_(ctx, t.id, '削除', t.title, '');
     SpreadsheetApp.getActive().getSheetByName(SHEET.TASK).getRange(t.row, 12).setValue('削除');
-    return { tasks: getTasks(ctx) };
+    return { tasks: getTasks_(ctx) };
   });
 }
 
 function getTaskHistory(id) {
+  gate_(); // 使ってよい人かを確かめる
   const ctx = taskContext_();
   const nm = v => String(v).split(',').filter(Boolean).map(x => ctx.name[x] || RETIRED_LABEL_).join('・'); // 名簿にいない部員ID＝退会したメンバー
   return readTaskHistory_().filter(h => h.taskId === String(id)).map(h => ({
@@ -3050,6 +3193,7 @@ function getTaskHistory(id) {
 }
 
 function markTaskNotifsRead(ids) {
+  gate_(); // 使ってよい人かを確かめる
   try {
     return markTaskNotifsRead0_(ids);
   } finally {
@@ -3085,6 +3229,7 @@ function readTaskTimes_() {
 }
 
 function addTaskTime(id, date, hours) {
+  gate_(); // 使ってよい人かを確かめる
   try {
     return addTaskTime0_(id, date, hours);
   } finally {
@@ -3109,7 +3254,7 @@ function addTaskTime0_(id, date, hours) {
     const cur = i >= 0 ? Number(all[i][3]) || 0 : 0;
     const next = Math.max(0, cur + h);
     const used = next - cur;
-    if (!used) return { tasks: getTasks(ctx) };
+    if (!used) return { tasks: getTasks_(ctx) };
     if (i >= 0) {
       sh.getRange(i + 2, 4, 1, 3).setValues([[next, '', new Date()]]);
     } else {
@@ -3123,23 +3268,24 @@ function addTaskTime0_(id, date, hours) {
     if (used > 0 && t.state === '未着手') { logTask_(ctx, t.id, '状態を変更', '未着手', '進行中'); t.state = '進行中'; }
     t.updated = Date.now();
     writeTask_(ss.getSheetByName(SHEET.TASK), t);
-    return { tasks: getTasks(ctx) };
+    return { tasks: getTasks_(ctx) };
   });
 }
 
 function setTaskRemaining(id, hours) {
+  gate_(); // 使ってよい人かを確かめる
   const ctx = taskContext_();
   const h = Math.round(Number(hours) * 2) / 2;
   if (!Number.isFinite(h) || h < 0 || h > 100) throw new Error('残り時間は 0〜100 の数で入れてください。');
   return taskLock_(() => {
     const t = findTask_(id);
     if (!canWorkTask_(ctx, t)) throw new Error('このタスクは、担当・作った人・リーダー・先生が変えられます。');
-    if (t.remain === h) return { tasks: getTasks(ctx) };
+    if (t.remain === h) return { tasks: getTasks_(ctx) };
     logTask_(ctx, t.id, '残り時間を変更', t.remain === '' ? '' : t.remain + '時間', h + '時間');
     t.remain = h;
     t.updated = Date.now();
     writeTask_(SpreadsheetApp.getActive().getSheetByName(SHEET.TASK), t);
-    return { tasks: getTasks(ctx) };
+    return { tasks: getTasks_(ctx) };
   });
 }
 
@@ -3178,12 +3324,13 @@ function futureAbsent_(logRows) {
 }
 
 function saveAvail(memberId, rows) {
+  gate_(); // 使ってよい人かを確かめる
   const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名']);
-  const me = currentUser_(members, getConfig());
+  const me = currentUser_(members, getConfig_());
   memberId = String(memberId || '').trim();
   if (!me.email) throw new Error('ログイン中のアカウントを確認できません。');
   if (!me.isTeacher && me.memberId !== memberId) throw new Error('入れられるのは自分の都合だけです。');
-  if (!members.some(m => String(m['部員ID']) === memberId && m['区分'] !== '教員')) throw new Error('部員が見つかりません。');
+  if (!members.some(m => String(m['部員ID']) === memberId && !isStaff_(m))) throw new Error('部員が見つかりません。');
   if (!Array.isArray(rows) || rows.length > 100) throw new Error('入れ方が正しくありません。');
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -3218,6 +3365,7 @@ function saveAvail(memberId, rows) {
 }
 
 function addTaskDrafts(p) {
+  gate_(); // 使ってよい人かを確かめる
   try {
     return addTaskDrafts0_(p);
   } finally {
@@ -3255,7 +3403,7 @@ function addTaskDrafts0_(p) {
       logTask_(ctx, task.id, '作成（🤖 AI の案から）', '', x.title);
       writeTask_(sh, task);
     });
-    return { tasks: getTasks(ctx) };
+    return { tasks: getTasks_(ctx) };
   });
 }
 
@@ -3263,8 +3411,9 @@ const AI_JOURNAL_DAYS = 21; // 最近3週間
 const AI_JOURNAL_MAX = 60;  // 多すぎるときは新しいほうから
 
 function aiJournal(themeId) {
+  gate_(); // 使ってよい人かを確かめる
   const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名']);
-  const me = currentUser_(members, getConfig());
+  const me = currentUser_(members, getConfig_());
   if (!me.memberId && !me.isTeacher) throw new Error('部員と先生だけが使えます。');
   if (!aiConsultOn_()) throw new Error('「AI に相談」は使わない設定になっています（先生が「🎨 アプリの表示」で入れられます）。');
   themeId = String(themeId || MS_ALL);
@@ -3283,9 +3432,9 @@ function aiJournal(themeId) {
   const seen = {};
   members.forEach(m => {
     const id = String(m['部員ID']);
-    const teacher = m['区分'] === '教員';
+    const teacher = isStaff_(m);
     if (!teacher && !label[id]) label[id] = nextLabel();
-    const to = teacher ? '先生' : label[id];
+    const to = teacher ? (String(m['区分']).trim() === '指導者' ? '指導者' : '先生') : label[id];
     const full = normalizeName(m['氏名']);
     const parts = full.split(' ');
     const add = (from, word) => { if (from && from.length >= 2) { pairs.push([from, word]); seen[from] = (seen[from] || 0) + 1; } };
@@ -3346,10 +3495,10 @@ function syncChatAbsence_() {
   const chatMail = new Map(readByHeader_(chat.getSheetByName('メンバー'))
     .map(r => [String(r['ID'] || '').trim(), String(r['メールアドレス'] || '').trim().toLowerCase()]).filter(x => x[0] && x[1]));
 
-  const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名'] && m['区分'] !== '教員');
+  const members = readTable_(SHEET.MEMBERS).filter(m => m['部員ID'] && m['氏名'] && !isStaff_(m));
   const midByMail = new Map(members.map(m => [String(m['メール'] || '').trim().toLowerCase(), String(m['部員ID'])]).filter(x => x[0]));
   const weekendOff = new Set(members.filter(m => String(m['土日']).trim() === 'なし').map(m => String(m['部員ID'])));
-  const cfg = getConfig();
+  const cfg = getConfig_();
   const H = availHours_(cfg);
   const cal = new Map(calendarDays_().map(d => [d.date, d]));
   const isHoliday = k => { const d = cal.get(k); if (d && (d.holiday || d.wd === '土' || d.wd === '日')) return true; const w = parseKey_(k).getDay(); return w === 0 || w === 6; };
@@ -3435,20 +3584,23 @@ function clearChatAbsence_() {
 const RETIRED_LABEL_ = '（退会したメンバー）';
 
 function retireList() {
+  adminOnly_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.isTeacher) throw new Error('先生だけが使えます。');
   return readTable_(SHEET.MEMBERS)
     .filter(m => m['部員ID'] && m['区分'] !== '教員')
-    .map(m => ({ id: String(m['部員ID']), name: normalizeName(m['氏名']), grade: String(m['学年'] || ''),
+    .map(m => ({ id: String(m['部員ID']), name: normalizeName(m['氏名']), grade: String(m['学年'] || ''), coach: String(m['区分']).trim() === '指導者',
       enrolled: isEnrolled_(m['在籍']) }))
     .sort((a, b) => (a.enrolled - b.enrolled) || b.grade.localeCompare(a.grade) || a.id.localeCompare(b.id));
 }
 
 function previewRetire(ids) {
+  adminOnly_(); // 使ってよい人かを確かめる
   return retire_(ids, true);
 }
 
 function retireMembers(ids) {
+  adminOnly_(); // 使ってよい人かを確かめる
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
@@ -3546,6 +3698,42 @@ function retire_(ids, dryRun) {
   return { members: members.map(m => normalizeName(m['氏名'])), counts, done: !dryRun };
 }
 
+function loginSettings() {
+  adminOnly_(); // 使ってよい人かを確かめる
+  const p = PropertiesService.getScriptProperties();
+  return {
+    loginUrl: p.getProperty('LOGIN_URL') || '',
+    appUrl: ScriptApp.getService().getUrl() || '',
+    hasSecret: !!p.getProperty('SHARED_SECRET'),
+  };
+}
+
+function loginSecret() {
+  adminOnly_(); // 使ってよい人かを確かめる
+  const p = PropertiesService.getScriptProperties();
+  let s = p.getProperty('SHARED_SECRET');
+  if (!s) {
+    s = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+    p.setProperty('SHARED_SECRET', s);
+  }
+  return s;
+}
+
+function saveLoginUrl(url) {
+  adminOnly_(); // 使ってよい人かを確かめる
+  url = String(url || '').trim();
+  if (url && !/^https:\/\/script\.google\.com\/[^\s"'<>]+\/exec$/.test(url)) {
+    throw new Error('ログイン用アプリの URL は https://script.google.com/…/exec の形です。');
+  }
+  const p = PropertiesService.getScriptProperties();
+  if (url) p.setProperty('LOGIN_URL', url); else p.deleteProperty('LOGIN_URL');
+  return loginSettings();
+}
+
+function loginInfo_() {
+  return { loginUrl: PropertiesService.getScriptProperties().getProperty('LOGIN_URL') || '' };
+}
+
 const APP_DEFAULT_NAME = 'ハコ日誌';
 const APP_LINK_MAX = 3;
 
@@ -3587,6 +3775,7 @@ function aiConsultOn_() {
 }
 
 function saveAppSettings(s) {
+  adminOnly_(); // 使ってよい人かを確かめる
   const me = me_();
   if (!me.isTeacher) throw new Error('アプリの表示は先生だけが変えられます。');
   const clean = v => String(v == null ? '' : v).replace(/[\s　]+/g, ' ').trim();
