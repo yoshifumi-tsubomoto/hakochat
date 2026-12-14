@@ -1,4 +1,4 @@
-// ハコチャット 配布用（2026/12/6 22:59:04 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコチャット 配布用（2026/12/14 19:49:55 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const TZ = 'Asia/Tokyo';
@@ -7,7 +7,7 @@ const BUILD_TARGET = 'prod';
 
 const PROD_DEFAULTS = { club: '', admin: '', ownerName: '' };
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 
 const DEFAULT_APP_NAME = 'ハコチャット';
 

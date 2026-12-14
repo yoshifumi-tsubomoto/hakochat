@@ -792,13 +792,25 @@
     if (observer) observer.disconnect();
     if (!('IntersectionObserver' in window)) return;
     const timers = {};
-    // 「よく見えている」＝スレッドの半分以上が見えている、または画面の高さの半分以上をスレッドが占めている
-    // （画面より縦に長いスレッドでも、既読になるように）
+    // 「読めた」＝まだ読んでいない投稿（なければ最初の投稿）の本文が、2行目まで見えている
+    // （1行しかない本文は、その1行が見えている）。画面の下に頭だけ出ているときは、まだ既読にしない
+    function readable(el, en) {
+      const news = el.querySelectorAll('.newmark');
+      let post = news.length ? news[0].closest('.post') : null;
+      const text = (post && post.querySelector('.text')) || el.querySelector('.text');
+      if (!text) return en.intersectionRatio >= 0.5;
+      const r = text.getBoundingClientRect();
+      const lh = parseFloat(getComputedStyle(text).lineHeight) || 24;
+      const need = r.top + Math.min(r.height, lh * 2) - 2; // 2行目の下の端（少しだけゆとり）
+      const viewBottom = Math.min(en.intersectionRect.bottom, (en.rootBounds && en.rootBounds.bottom) || window.innerHeight);
+      return viewBottom >= need;
+    }
+    const steps = [];
+    for (let i = 0; i <= 50; i++) steps.push(i / 50); // 少しずつ動かしても、確かめ直すように
     observer = new IntersectionObserver(function (entries) {
       entries.forEach(function (en) {
         const id = en.target.dataset.tid;
-        const viewH = (en.rootBounds && en.rootBounds.height) || window.innerHeight;
-        const seen = en.isIntersecting && (en.intersectionRatio >= 0.5 || en.intersectionRect.height >= viewH * 0.5);
+        const seen = en.isIntersecting && readable(en.target, en);
         if (seen) {
           if (!timers[id]) timers[id] = setTimeout(function () { queueRead(id); }, READ_DELAY_MS);
         } else {
@@ -806,7 +818,7 @@
           delete timers[id];
         }
       });
-    }, { threshold: [0, 0.1, 0.25, 0.5, 0.75, 1] });
+    }, { threshold: steps });
     document.querySelectorAll('.thread[data-unread]').forEach(function (el) { observer.observe(el); });
   }
   function queueRead(id) {

@@ -1,7 +1,14 @@
 {
-  "version": "1.0.1",
+  "version": "1.0.2",
   "url": "https://github.com/yoshifumi-tsubomoto/hakochat/blob/main/guide/05-koushin.md",
   "history": [
+    {
+      "version": "1.0.2",
+      "date": "2026-12-14",
+      "notes": [
+        "既読のつけ方を直しました。画面の下に投稿の頭が少し出ただけでは既読にせず、まだ読んでいない投稿の本文が2行目まで見えたら（1行の投稿は、その1行が見えたら）既読にします"
+      ]
+    },
     {
       "version": "1.0.1",
       "date": "2026-12-06",
