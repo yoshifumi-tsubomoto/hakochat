@@ -1,7 +1,14 @@
 {
-  "version": "1.9.1",
+  "version": "1.9.2",
   "url": "https://github.com/yoshifumi-tsubomoto/hakochat/blob/main/hakonisshi/guide/05-koushin.md",
   "history": [
+    {
+      "version": "1.9.2",
+      "date": "2026-12-19",
+      "notes": [
+        "アイコンを付けました。ブラウザのタブや、ショートカット（ホーム画面・デスクトップ・シェルフ）に出ます。アプリのように使う方法は、手引きの「1. はじめに」の「アプリのように使う」にあります"
+      ]
+    },
     {
       "version": "1.9.1",
       "date": "2026-12-19",

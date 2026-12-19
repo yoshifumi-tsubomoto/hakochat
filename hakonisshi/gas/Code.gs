@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/12/19 13:56:47 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/12/19 14:57:00 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const SHEET = {
@@ -1071,6 +1071,8 @@ const TZ = 'Asia/Tokyo';
 const LOG_FIELDS = { themeId: 3, plan: 4, done: 5, next: 6, attend: 7, items: 8 }; // 日誌シートの列番号
 const ATTEND_OPTIONS = ['出席', '欠席', '遅刻', '早退'];
 
+const APP_ICON_URL = 'https://yoshifumi-tsubomoto.github.io/hakochat/hakonisshi/icon.png';
+
 function doGet(e) {
   const t0 = Date.now();
   const t = HtmlService.createTemplateFromFile('index');
@@ -1102,6 +1104,7 @@ function doGet(e) {
   t.perfJson = JSON.stringify({ start: t0, prep: Date.now() - t0, end: 'DOGET_END_MARK', old, show, auth }).replace(/</g, '\\u003c');
   const out = t.evaluate();
   out.setContent(out.getContent().replace('"DOGET_END_MARK"', String(Date.now())));
+  try { out.setFaviconUrl(APP_ICON_URL); } catch (e) { /* アイコンがなくても開ける */ }
   return out
     .setTitle(getAppSettings_().appName)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');

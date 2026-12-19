@@ -1460,6 +1460,8 @@ const TZ = 'Asia/Tokyo';
 const LOG_FIELDS = { themeId: 3, plan: 4, done: 5, next: 6, attend: 7, items: 8 }; // 日誌シートの列番号
 const ATTEND_OPTIONS = ['出席', '欠席', '遅刻', '早退'];
 
+const APP_ICON_URL = 'https://yoshifumi-tsubomoto.github.io/hakochat/hakonisshi/icon.png';
+
 function doGet(e) {
   const t0 = Date.now();
   const t = HtmlService.createTemplateFromFile('index');
@@ -1491,6 +1493,7 @@ function doGet(e) {
   t.perfJson = JSON.stringify({ start: t0, prep: Date.now() - t0, end: 'DOGET_END_MARK', old, show, auth }).replace(/</g, '\\u003c');
   const out = t.evaluate();
   out.setContent(out.getContent().replace('"DOGET_END_MARK"', String(Date.now())));
+  try { out.setFaviconUrl(APP_ICON_URL); } catch (e) { /* アイコンがなくても開ける */ }
   return out
     .setTitle(getAppSettings_().appName)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
@@ -5226,6 +5229,15 @@ function teacherAppSettings_() {
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.9.2",
+      "date": "2026-12-19",
+      "items": [
+        {
+          "text": "アイコンを付けました。ブラウザのタブや、ショートカット（ホーム画面・デスクトップ・シェルフ）に出ます。アプリのように使う方法は、手引きの「1. はじめに」の「アプリのように使う」にあります"
+        }
+      ]
+    },
     {
       "v": "1.9.1",
       "date": "2026-12-19",
