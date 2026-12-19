@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/12/19 14:57:00 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/12/20 8:34:42 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const SHEET = {
@@ -2983,6 +2983,10 @@ function applyAssignees_(ctx, t, next) {
       if (!t.pending.includes(id)) t.pending.push(id);
       notifyTask_(ctx, [ctx.email[id]], '依頼', t,
         `${ctx.me.name || '先生'}さんが、あなたを「${shortTitle_(t.title)}」の担当に入れました。引き受けられるか答えてください`);
+    } else if (!self) {
+
+      notifyTask_(ctx, [ctx.email[id]], '担当になった', t,
+        `「${shortTitle_(t.title)}」の担当になりました（${ctx.me.name || '先生'}さんが選びました）`);
     }
     t.wants = t.wants.filter(x => x !== id);
     logTask_(ctx, t.id, '担当に入れた', '', id);

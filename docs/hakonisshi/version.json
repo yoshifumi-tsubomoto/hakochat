@@ -1,7 +1,14 @@
 {
-  "version": "1.9.2",
+  "version": "1.9.3",
   "url": "https://github.com/yoshifumi-tsubomoto/hakochat/blob/main/hakonisshi/guide/05-koushin.md",
   "history": [
+    {
+      "version": "1.9.3",
+      "date": "2026-12-20",
+      "notes": [
+        "「🙋 やってみたい」を押していた人が担当に選ばれたら、本人の 🔔 に「🎉 担当になった」が届くようにしました。手を挙げたあとの流れを、手引きの「3. 管理」に書き足しました"
+      ]
+    },
     {
       "version": "1.9.2",
       "date": "2026-12-19",

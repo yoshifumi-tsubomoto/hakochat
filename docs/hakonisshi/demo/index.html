@@ -3372,6 +3372,10 @@ function applyAssignees_(ctx, t, next) {
       if (!t.pending.includes(id)) t.pending.push(id);
       notifyTask_(ctx, [ctx.email[id]], '依頼', t,
         `${ctx.me.name || '先生'}さんが、あなたを「${shortTitle_(t.title)}」の担当に入れました。引き受けられるか答えてください`);
+    } else if (!self) {
+
+      notifyTask_(ctx, [ctx.email[id]], '担当になった', t,
+        `「${shortTitle_(t.title)}」の担当になりました（${ctx.me.name || '先生'}さんが選びました）`);
     }
     t.wants = t.wants.filter(x => x !== id);
     logTask_(ctx, t.id, '担当に入れた', '', id);
@@ -5229,6 +5233,15 @@ function teacherAppSettings_() {
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.9.3",
+      "date": "2026-12-20",
+      "items": [
+        {
+          "text": "「🙋 やってみたい」を押していた人が担当に選ばれたら、本人の 🔔 に「🎉 担当になった」が届くようにしました。手を挙げたあとの流れを、手引きの「3. 管理」に書き足しました"
+        }
+      ]
+    },
     {
       "v": "1.9.2",
       "date": "2026-12-19",
@@ -7614,7 +7627,7 @@ function teacherAppSettings_() {
   const WIP_LIMIT = 2; // 同時に進めるのは1人2つまで（目安）
   const DONE_SHOW = 3; // 班ごとの完了の列に、ふだん出す件数
   const TASK_MODES = [['theme', '班ごと'], ['mine', '私の担当'], ['assigned', '私が割り振ったもの'], ['open', '担当者募集中'], ['load', '負荷の一覧']];
-  const TK_KIND_ICON = { '依頼': '🙋', 'むずかしい': '↩', '外れた': '➖', '完了': '✅', '困っている': '🆘', 'やってみたい': '✋' };
+  const TK_KIND_ICON = { '依頼': '🙋', 'むずかしい': '↩', '外れた': '➖', '完了': '✅', '困っている': '🆘', 'やってみたい': '✋', '担当になった': '🎉' };
 
   function taskName(id) {
     return memberName(id);
