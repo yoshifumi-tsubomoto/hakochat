@@ -4440,7 +4440,7 @@ function teacherAppSettings_() {
   .cbar:hover { background: var(--bg); color: var(--accent); }
   .cbar.has { color: var(--accent); font-weight: 600; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #e53935; margin-left: 4px; vertical-align: middle; }
-  .cmts { margin-top: 4px; border-left: 3px solid #dbe5f6; padding-left: 8px; display: grid; gap: 6px; }
+  .cmts { margin-top: 4px; border-left: 3px solid #dbe5f6; padding-left: 8px; display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
   .cmt { font-size: 13px; }
   .cmt-head { font-size: 11px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .cmt-head b { color: var(--ink); font-size: 12px; }
@@ -4587,7 +4587,7 @@ function teacherAppSettings_() {
   .tk-lane-h { font-size: 13px; font-weight: 700; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
   .tk-wip { font-weight: 400; font-size: 12px; color: #b42318; }
   .tk-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
-  .tk-card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; display: grid; gap: 4px; font-size: 13px; }
+  .tk-card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; display: grid; gap: 4px; font-size: 13px; grid-template-columns: minmax(0, 1fr); }
   .tk-card:hover { border-color: var(--accent); }
   .tk-card.open { border-style: dashed; border-color: #b8c0cc; }
   .tk-card.done { opacity: .7; }
@@ -4614,8 +4614,8 @@ function teacherAppSettings_() {
   .tk-acts .ghost.on { border-color: var(--accent); color: var(--accent); background: #eef4fd; }
   .tkbox { border-left-color: #1e8e5a; }
   .tk-mylist { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; max-height: 24em; overflow-y: auto; overscroll-behavior: contain; }
-  .tk-row { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; display: grid; gap: 3px; }
-  .tk-ask { border: 1px solid #f0c36d; background: #fff8e6; border-radius: 8px; padding: 6px 10px; display: grid; gap: 4px; }
+  .tk-row { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; display: grid; gap: 3px; grid-template-columns: minmax(0, 1fr); }
+  .tk-ask { border: 1px solid #f0c36d; background: #fff8e6; border-radius: 8px; padding: 6px 10px; display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
   .tk-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .tk-est { display: flex; align-items: center; gap: 6px; }
   .tk-est { flex-wrap: wrap; }
@@ -4631,21 +4631,22 @@ function teacherAppSettings_() {
   #tkDialog { width: min(640px, calc(100vw - 32px)); }
   .tk-num { color: var(--muted); }
   .tk-over { color: #b42318; font-weight: 700; }
-  .tt-box { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafc; font-size: 13px; display: grid; gap: 4px; }
+  /* 列の幅は欄の幅まで（minmax(0,1fr)）。auto のままだと、長いタスク名に合わせて箱が広がり、ボタンが右の列まではみ出す */
+  .tt-box { margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafc; font-size: 13px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
   .tt-box.missing { border-color: #f59e0b; background: #fffbeb; }
   .tt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
   .tt-warn { color: #b45309; font-weight: 600; }
   .tt-skip { margin-left: auto; }
   .tt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
   .tt-title { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tt-btns { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+  .tt-btns { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; max-width: 100%; }
   .tt-b { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 2px 8px; font-size: 13px; cursor: pointer; min-width: 32px; }
   .tt-b.on { background: #1a5fd0; border-color: #1a5fd0; color: #fff; font-weight: 600; }
   .tt-b:hover:not(.on) { border-color: #9aa3af; }
   .tk-time { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 13px; }
   .ghost.sm { min-height: 28px; padding: 2px 8px; font-size: 12px; }
   .tk-sep { width: 12px; }
-  .tk-time2 { display: grid; gap: 3px; }
+  .tk-time2 { display: grid; gap: 3px; grid-template-columns: minmax(0, 1fr); }
   .tk-tl { min-width: 9.5em; }
   .tk-help { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--line); color: var(--muted); font-size: 11px; cursor: help; }
   .tk-rem { display: inline-flex; align-items: center; gap: 2px; }
@@ -4870,6 +4871,12 @@ function teacherAppSettings_() {
   .login-box { max-width: 520px; margin: 48px auto; padding: 24px; background: var(--panel, #fff); border: 1px solid var(--line); border-radius: 12px; text-align: center; }
   .login-box .btn { display: inline-block; margin: 12px 0; padding: 10px 18px; border-radius: 8px; text-decoration: none; }
   code.secret { user-select: all; word-break: break-all; }
+  /* 画面の中の確認・入力（prompt・confirm・alert の代わり） */
+  .ui-dialog { max-width: 460px; }
+  .ui-dialog .ui-msg { white-space: pre-wrap; line-height: 1.6; }
+  .ui-dialog .ui-input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 6px 8px; margin: 4px 0 8px; }
+  .ui-dialog input[type=number].ui-input { width: 8em; }
+  .primary.danger { background: var(--danger); border-color: var(--danger); }
 </style>
 </head>
 <body>
@@ -5219,6 +5226,15 @@ function teacherAppSettings_() {
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.9.1",
+      "date": "2026-12-19",
+      "items": [
+        {
+          "text": "「⏱ 今日タスクにかけた時間」で、タスクの名前が長いと、ボタンが右の列まではみ出して「もっと」が押せなかったのを直しました。ボタンは欄の中で折り返します（「あなたのタスク」・タスクのカード・コメントも同じように直しました）。あわせて、確認や入力の小さな窓（削除してよいか、🆘 困っていること、見積もり など）を、画面の中に出すようにしました"
+        }
+      ]
+    },
     {
       "v": "1.9.0",
       "date": "2026-12-13",
@@ -5793,6 +5809,44 @@ function teacherAppSettings_() {
     return n;
   }
 
+  function uiDialog(opts) {
+    return new Promise(resolve => {
+      let d = $('uiDialog');
+      if (!d) { d = el('dialog', { id: 'uiDialog', class: 'ui-dialog' }); document.body.append(d); }
+      const inp = opts.input ? el('input', Object.assign({ class: 'ui-input', type: opts.input.type || 'text' },
+        opts.input.value != null ? { value: String(opts.input.value) } : {},
+        opts.input.min != null ? { min: opts.input.min } : {}, opts.input.max != null ? { max: opts.input.max } : {},
+        opts.input.step != null ? { step: opts.input.step } : {}, opts.input.readonly ? { readOnly: true } : {})) : null;
+      let answered = false;
+      const finish = v => { if (answered) return; answered = true; d.close(); resolve(v); };
+      const ok = el('button', { type: 'submit', class: opts.danger ? 'primary danger' : 'primary' }, opts.okLabel || 'OK');
+      const form = el('form', { method: 'dialog', onsubmit: e => { e.preventDefault(); finish(inp ? inp.value : true); } },
+        opts.title ? el('h2', {}, opts.title) : null,
+        opts.message ? el('p', { class: 'ui-msg' }, opts.message) : null,
+        inp,
+        el('div', { class: 'dialog-actions' },
+          opts.cancelLabel === null ? null : el('button', { type: 'button', class: 'ghost', onclick: () => finish(inp ? null : false) }, opts.cancelLabel || 'やめる'),
+          ok));
+      d.replaceChildren(form);
+      d.onclose = () => finish(inp ? null : false); // Esc で閉じたとき
+      d.showModal();
+      setTimeout(() => { if (inp) { inp.focus(); inp.select(); } else ok.focus(); }, 0);
+    });
+  }
+
+  function uiConfirm(message, okLabel, danger) { return uiDialog({ message, okLabel: okLabel || 'はい', danger }); }
+
+  function uiAlert(message) { return uiDialog({ message, okLabel: '閉じる', cancelLabel: null }); }
+
+  function uiHours(message, value, max) {
+    return uiDialog({ message, input: { type: 'number', value, min: 0, max, step: 0.5 }, okLabel: '入れる' }).then(a => {
+      if (a == null || String(a).trim() === '') return null;
+      const v = Math.round(Number(a) * 2) / 2;
+      if (!Number.isFinite(v) || v < 0 || v > max) { toast(`0〜${max} の数で入れてください`); return null; }
+      return v;
+    });
+  }
+
   function toast(msg, label, fn) {
     const t = $('toast');
     t.replaceChildren(msg);
@@ -6013,8 +6067,8 @@ function teacherAppSettings_() {
       .catch(err => { $('asErr').textContent = String(err.message || err); });
   }
 
-  function showLoginSecret() {
-    if (!confirm('合言葉を表示します。ログイン用アプリのスクリプト プロパティ SHARED_SECRET に貼るためのものです。ほかの人に見せたり、チャットやファイルに書いたりしないでください。')) return;
+  async function showLoginSecret() {
+    if (!(await uiConfirm('合言葉を表示します。ログイン用アプリのスクリプト プロパティ SHARED_SECRET に貼るためのものです。ほかの人に見せたり、チャットやファイルに書いたりしないでください。', '表示する'))) return;
     run('loginSecret').then(s => {
       $('asLoginSecretBox').replaceChildren('合言葉：', el('code', { class: 'secret' }, s),
         '（貼り終えたら、この画面を閉じてください）');
@@ -6802,8 +6856,8 @@ function teacherAppSettings_() {
     requestAnimationFrame(() => { autoGrow(ta); ta.focus(); });
   }
 
-  function removeComment(c) {
-    if (!confirm('このコメントを削除しますか？')) return;
+  async function removeComment(c) {
+    if (!(await uiConfirm('このコメントを削除しますか？', '削除する', true))) return;
     const before = (S.cm.get(c.key) || []).slice();
     S.cm.set(c.key, before.filter(x => x.id !== c.id));
     replaceThread(c.key);
@@ -7096,10 +7150,14 @@ function teacherAppSettings_() {
     const url = `${base}?view=day&date=${S.dateKey}`;
     const done = () => toast('この日のリンクをコピーしました');
     try {
-      navigator.clipboard.writeText(url).then(done, () => window.prompt('このリンクをコピーしてください', url));
+      navigator.clipboard.writeText(url).then(done, () => showCopyBox(url));
     } catch (e) {
-      window.prompt('このリンクをコピーしてください', url);
+      showCopyBox(url);
     }
+  }
+
+  function showCopyBox(url) {
+    uiDialog({ title: 'このリンクをコピーしてください', input: { type: 'text', value: url, readonly: true }, okLabel: '閉じる', cancelLabel: null });
   }
 
   function checkNewVersion() {
@@ -7480,9 +7538,9 @@ function teacherAppSettings_() {
     });
   }
 
-  function deleteMilestoneFromDialog() {
+  async function deleteMilestoneFromDialog() {
     const id = $('msDialog').dataset.id;
-    if (!id || !confirm('この締切・目標を削除しますか？')) return;
+    if (!id || !(await uiConfirm('この締切・目標を削除しますか？', '削除する', true))) return;
     const before = (S.boot.milestones || []).slice();
     S.boot.milestones = before.filter(x => x.id !== id);
     $('msDialog').close();
@@ -7684,7 +7742,7 @@ function teacherAppSettings_() {
         mine ? b('−0.5h（取り消す）', () => add(-0.5), '入れすぎたときに、かけた時間を0.5時間減らします', 'linkbtn') : null),
       el('div', { class: 'tk-time', title: remTip },
         el('span', { class: 'hint tk-tl' }, '⏳ 終わるまで あと：'),
-        rem == null ? b('見積もる', () => { const v = prompt('このタスクが終わるまでに、あと何時間くらいかかりそうですか？（0.5きざみ）', t.est !== '' ? t.est : '1'); if (v != null && v.trim() !== '') setRem(Number(v)); }, '残りの見込みを入れます')
+        rem == null ? b('見積もる', () => { uiHours('このタスクが終わるまでに、あと何時間くらいかかりそうですか？（0.5きざみ）', t.est !== '' ? t.est : '1', 200).then(v => { if (v != null) setRem(v); }); }, '残りの見込みを入れます')
           : el('span', { class: 'tk-rem' }, el('b', {}, `${hrs(rem)}h`), el('span', { class: 'hint' }, '（見込み）'),
             b('−', () => setRem(rem - 0.5), '見込みを0.5時間へらす', 'ghost sm'), b('＋', () => setRem(rem + 0.5), '見込みを0.5時間ふやす（新しい難しさが見つかったときなど）', 'ghost sm')),
         el('span', { class: 'tk-help', title: remTip, 'aria-label': remTip, tabindex: '0' }, '?')));
@@ -7761,11 +7819,8 @@ function teacherAppSettings_() {
         addTaskTimeQuick(t, date, v - cur, v ? `「${short(t.title, 16)}」に ${hrs(v)}時間` : `「${short(t.title, 16)}」の時間を0にしました`);
       };
       const more = () => {
-        const a = prompt(`「${t.title}」に、${isToday ? '今日' : fmtDate(date).text}は何時間かけましたか？（0.5きざみ、8時間まで）`, cur > 2 ? String(cur) : '2.5');
-        if (a == null || a.trim() === '') return;
-        const v = Math.round(Number(a) * 2) / 2;
-        if (!Number.isFinite(v) || v < 0 || v > 8) { toast('0〜8 の数で入れてください'); return; }
-        set(v);
+        uiHours(`「${t.title}」に、${isToday ? '今日' : fmtDate(date).text}は何時間かけましたか？（0.5きざみ、8時間まで）`, cur > 2 ? cur : 2.5, 8)
+          .then(v => { if (v != null) set(v); });
       };
       return el('div', { class: 'tt-row' + (t._saving ? ' saving' : '') },
         el('span', { class: 'tt-title', title: t.title }, t.title, t.state === '完了' ? el('span', { class: 'hint' }, '（完了）') : null),
@@ -7803,8 +7858,9 @@ function teacherAppSettings_() {
       state === '完了' ? () => taskQuick(t, to(before), () => run('setTaskState', t.id, before), '元に戻しました') : null);
   }
 
-  function askStuck(t) {
-    const reason = prompt('困っていることを一言で（例：材料待ち、やり方がわからない）。班のリーダーと先生に知らせます。', t.stuck || '');
+  async function askStuck(t) {
+    const reason = await uiDialog({ message: '困っていることを一言で（例：材料待ち、やり方がわからない）。班のリーダーと先生に知らせます。空にすると、🆘 を取り消します。',
+      input: { type: 'text', value: t.stuck || '' }, okLabel: '知らせる' });
     if (reason == null) return;
     const r = reason.trim();
     if (!r) { if (t.stuck) taskQuick(t, x => { x.stuck = ''; }, () => run('setTaskStuck', t.id, ''), '🆘 を取り消しました'); return; }
@@ -8490,7 +8546,7 @@ function teacherAppSettings_() {
 
   function openAnnualDialog(k) {
     if (!(S.boot.links || {}).schedule) {
-      alert('活動予定表（年間予定）がまだつながっていないので、ここからは直せません。ハコ日誌DB のメニュー「初期設定」で、活動予定表を作るか、今あるものをつないでください。');
+      uiAlert('活動予定表（年間予定）がまだつながっていないので、ここからは直せません。ハコ日誌DB のメニュー「初期設定」で、活動予定表を作るか、今あるものをつないでください。');
       return;
     }
     const d = S.calMap.get(k) || {};
@@ -8563,7 +8619,7 @@ function teacherAppSettings_() {
 
   function openImportDialog() {
     if (!(S.boot.links || {}).schedule) {
-      alert('活動予定表（年間予定）がまだつながっていないので、取り込めません。ハコ日誌DB のメニュー「初期設定」で、活動予定表をつないでください。');
+      uiAlert('活動予定表（年間予定）がまだつながっていないので、取り込めません。ハコ日誌DB のメニュー「初期設定」で、活動予定表をつないでください。');
       return;
     }
     $('imBody').replaceChildren(el('p', { class: 'hint' }, '年間予定を読んでいます…'));
@@ -8629,13 +8685,13 @@ function teacherAppSettings_() {
       el('p', { class: 'hint' }, '同じ日・同じ班にもう書いてあるときは、下に足します。同じ日・同じ名前の締切・目標がある文は入れません。年間予定の班の列は消しません（記録として残ります）。'));
   }
 
-  function runImport() {
+  async function runImport() {
     const map = {};
     $('imBody').querySelectorAll('select[data-col]').forEach(s => { if (s.value) map[s.dataset.col] = s.value; });
     const split = !!($('imSplit') && $('imSplit').checked);
     if (!Object.keys(map).length && !split) { $('imErr').textContent = '取り込むものを選んでください'; return; }
     const ym = v => `${v.slice(0, 4)}年${Number(v.slice(5))}月`;
-    if (!confirm(`${ym(S.imFrom)}から${ym(S.imTo)}までの分を、班の予定に取り込みます。よろしいですか？`)) return;
+    if (!(await uiConfirm(`${ym(S.imFrom)}から${ym(S.imTo)}までの分を、班の予定に取り込みます。よろしいですか？`, '取り込む'))) return;
     $('imRun').disabled = true;
     const from = S.imFrom + '-01', to = addDaysKey(monthKeyAdd(S.imTo, 1) + '-01', -1);
     run('importSchedule', { map, splitDayPlans: split, from, to }).then(res => {
@@ -9291,7 +9347,7 @@ function teacherAppSettings_() {
     $('tkDialog').showModal();
   }
 
-  function saveTaskFromDialog() {
+  async function saveTaskFromDialog() {
     const t = S.tkEditing;
     const pri = $('tkFPri').querySelector('.is-active');
     const p = {
@@ -9307,9 +9363,9 @@ function teacherAppSettings_() {
     };
     if (!p.title) { $('tkErr').textContent = '内容を入れてください'; return; }
     const m = p.msId && (S.boot.milestones || []).find(x => x.id === p.msId);
-    if (m && p.due && p.due > m.due && !confirm(`期限が、つながる締切（${m.due.replace(/-/g, '/')}）より後になっています。このまま保存しますか？`)) return;
+    if (m && p.due && p.due > m.due && !(await uiConfirm(`期限が、つながる締切（${m.due.replace(/-/g, '/')}）より後になっています。このまま保存しますか？`, '保存する'))) return;
     const warns = whoWarnings(p.assignees, p.assignees.filter(id => !(t ? t.assignees : []).includes(id)));
-    if (warns.length && !confirm(`⚠ ${warns.join('\n⚠ ')}\n\nほかの人と分けることも考えてください。このまま保存しますか？`)) return;
+    if (warns.length && !(await uiConfirm(`⚠ ${warns.join('\n⚠ ')}\n\nほかの人と分けることも考えてください。このまま保存しますか？`, '保存する'))) return;
     const newState = t && $('tkFState').value !== t.state ? $('tkFState').value : '';
 
     const before = (S.boot.tasks || []).slice();
@@ -9343,9 +9399,9 @@ function teacherAppSettings_() {
     });
   }
 
-  function deleteTaskFromDialog() {
+  async function deleteTaskFromDialog() {
     const t = S.tkEditing;
-    if (!t || !confirm(`「${t.title}」を削除しますか？（履歴は残ります。終わらなかったときは「中止」にもできます）`)) return;
+    if (!t || !(await uiConfirm(`「${t.title}」を削除しますか？（履歴は残ります。終わらなかったときは「中止」にもできます）`, '削除する', true))) return;
     const before = (S.boot.tasks || []).slice();
     S.boot.tasks = before.filter(x => x.id !== t.id);
     setTasks();
