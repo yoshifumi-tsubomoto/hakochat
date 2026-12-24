@@ -99,7 +99,7 @@
   .attach-btn { border: 1px solid var(--line); background: #fff; color: var(--side); border-radius: 6px; padding: 0 10px; align-self: flex-end; height: 32px; display: inline-flex; align-items: center; gap: 4px; font-size: 13px; white-space: nowrap; }
   .attach-btn:hover { border-color: var(--accent); color: var(--accent); }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 14px 0 48px; }
-  .composer .chips { padding: 6px 0 0; }
+  .composer .chips, .post .chips { padding: 6px 0 0; }
   .chip { background: var(--chip); color: var(--side); border-radius: 14px; padding: 2px 10px; font-size: 12px; display: inline-flex; gap: 6px; align-items: center; }
   .chip button { background: none; border: 0; color: var(--sub); padding: 0; font-size: 14px; line-height: 1; }
   .chip.up { opacity: .6; }
@@ -279,6 +279,7 @@
     tab: 'threads', files: null, attach: {}, thumbs: {}, thumbAsked: {}
   };
   const MAX_FILE_BYTES = 20 * 1024 * 1024;
+  const MAX_FILES_PER_POST = 10;
   // クリップの線画（絵文字の📎はWindowsでは分かりにくい絵になるため）
   const CLIP_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
@@ -446,6 +447,7 @@
   });
 
   function takeSnap() {
+    if (state.editing) dropEditFiles(state.editing);
     state.snap = {}; state.openFolds = {}; state.showAll = false; state.pop = null; state.editing = null;
     if (state.home) state.home.threads.forEach(function (t) { state.snap[t.id] = t.myRead; });
   }
@@ -679,9 +681,9 @@
     }).join('');
     return '<div class="composer"><b>新しいスレッド</b>' +
       '<div class="row"><span>チャンネル：</span><select id="newCh" onchange="changeNewCh(this.value)">' + opts + '</select></div>' +
-      '<textarea id="newText" placeholder="本文を入力（Ctrl＋Enterでも投稿できます）" oninput="state.drafts._new=this.value" onkeydown="if(event.key===\'Enter\'&&(event.ctrlKey||event.metaKey))newThread()">' + esc(state.drafts._new || '') + '</textarea>' +
+      '<textarea id="newText" placeholder="本文を入力（Ctrl＋Enterでも投稿できます。画像は Ctrl＋V で貼れます）" oninput="state.drafts._new=this.value" onkeydown="if(event.key===\'Enter\'&&(event.ctrlKey||event.metaKey))newThread()">' + esc(state.drafts._new || '') + '</textarea>' +
       chipsHtml('_new') +
-      '<div class="row"><button class="attach-btn" title="ファイルを添付" onclick="pickFiles(\'_new\')">' + CLIP_SVG + '<span>ファイルを添付</span></button><span style="flex:1"></span><button class="btn sub small" onclick="state.composing=false; renderThreads()">やめる</button>' +
+      '<div class="row"><button class="attach-btn" title="ファイルを添付（コピーした画像は、書く欄で Ctrl＋V でも貼れます）" onclick="pickFiles(\'_new\')">' + CLIP_SVG + '<span>ファイルを添付</span></button><span style="flex:1"></span><button class="btn sub small" onclick="state.composing=false; renderThreads()">やめる</button>' +
       '<button class="btn small" onclick="newThread()">投稿する</button></div></div>';
   }
 
@@ -716,7 +718,7 @@
     h += chipsHtml(t.id);
     h += '<div class="replybox"><textarea rows="1" id="rb-' + t.id + '" placeholder="返信を書く…（Ctrl＋Enterでも送信）" ' +
       'oninput="state.drafts[\'' + t.id + '\']=this.value; grow(this)" onkeydown="if(event.key===\'Enter\'&&(event.ctrlKey||event.metaKey))reply(\'' + t.id + '\')">' +
-      esc(state.drafts[t.id] || '') + '</textarea><button class="attach-btn" title="ファイルを添付" onclick="pickFiles(\'' + t.id + '\')">' + CLIP_SVG + '<span>添付</span></button>' +
+      esc(state.drafts[t.id] || '') + '</textarea><button class="attach-btn" title="ファイルを添付（コピーした画像は、書く欄で Ctrl＋V でも貼れます）" onclick="pickFiles(\'' + t.id + '\')">' + CLIP_SVG + '<span>添付</span></button>' +
       '<button class="btn small" onclick="reply(\'' + t.id + '\')">送信</button></div>';
     h += '<div class="t-tools"><button onclick="toggleMyPin(\'' + t.id + '\')">' + (t.myPin ? '🔖 自分のピンを外す' : '🔖 自分だけピン止め') + '</button>' +
       (me.isAdmin ? '<button onclick="togglePin(\'' + t.id + '\')">' + (t.pinned ? '📌 全員へのピン止めを外す' : '📌 全員にピン止め') + '</button>' : '') + '</div>';
@@ -737,7 +739,9 @@
     let h = '<div class="post ' + (isReply ? 'reply ' : '') + (isNew ? 'new' : '') + '">' + head(isNew);
     if (state.editing === p.id) {
       h += '<textarea class="edit" id="ed-' + p.id + '" oninput="state.drafts[\'ed-' + p.id + '\']=this.value">' + esc(state.drafts['ed-' + p.id] != null ? state.drafts['ed-' + p.id] : p.body) + '</textarea>' +
-        '<div class="acts"><button class="btn small" onclick="saveEdit(\'' + p.id + '\')">保存</button><button class="btn sub small" onclick="cancelEdit()">やめる</button></div>';
+        chipsHtml('ed-' + p.id) +
+        '<div class="acts"><button class="attach-btn" title="ファイルを添付（コピーした画像は、書く欄で Ctrl＋V でも貼れます）" onclick="pickFiles(\'ed-' + p.id + '\')">' + CLIP_SVG + '<span>添付</span></button>' +
+        '<button class="btn small" onclick="saveEdit(\'' + p.id + '\')">保存</button><button class="btn sub small" onclick="cancelEdit()">やめる</button></div>';
       return h + '</div></div>';
     }
     if (p.body) h += '<div class="text">' + linkify(p.body) + '</div>';
@@ -894,16 +898,18 @@
     const list = state.attach[key] || [];
     if (!list.length) return '';
     const done = list.every(function (f) { return !f.uploading; });
-    return '<div class="chips">' + list.map(function (f, i) {
+    return '<div class="chips" data-key="' + key + '">' + list.map(function (f, i) {
       return '<span class="chip ' + (f.uploading ? 'up' : '') + '">' + fileIcon(f.mime) + ' ' + esc(f.name) +
         (f.uploading ? '（アップロード中…）' : '<button title="外す" onclick="removeAttach(\'' + key + '\', ' + i + ')">×</button>') + '</span>';
     }).join('') + '<span class="note" style="margin:0;align-self:center">' +
-      (done ? '← まだ投稿されていません。「' + (key === '_new' ? '投稿する' : '送信') + '」を押すと、このファイル付きで投稿されます' : 'アップロードが終わるまで待ってください') +
+      (done ? (isEditKey(key) ? '「保存」を押すと、このファイルに変わります' : '← まだ投稿されていません。「' + (key === '_new' ? '投稿する' : '送信') + '」を押すと、このファイル付きで投稿されます') : 'アップロードが終わるまで待ってください') +
       '</span></div>';
   }
+  /** 添付の置き場所の名前：新しいスレッドは _new、返信はスレッドのID、投稿の編集は ed-（投稿のID） */
+  function isEditKey(key) { return key.indexOf('ed-') === 0; }
   function channelForKey(key) {
     if (key === '_new') return document.getElementById('newCh').value;
-    const t = state.home.threads.filter(function (x) { return x.id === key; })[0];
+    const t = state.home.threads.filter(function (x) { return isEditKey(key) ? x.posts.some(function (p) { return 'ed-' + p.id === key; }) : x.id === key; })[0];
     return t ? t.channelId : '';
   }
   function pickFiles(key) {
@@ -912,8 +918,27 @@
     input.onchange = function () { Array.prototype.forEach.call(input.files, function (f) { uploadFile(key, f); }); };
     input.click();
   }
+  // Ctrl＋V：スクリーンショットなど、コピーした画像やファイルを、書く欄に貼るとそのまま添付する
+  document.addEventListener('paste', function (e) {
+    const el = e.target, id = (el && el.id) || '';
+    const key = id === 'newText' ? '_new' : id.indexOf('rb-') === 0 ? id.slice(3) : isEditKey(id) ? id : '';
+    const data = e.clipboardData;
+    if (!key || !data || !data.files || !data.files.length) return;
+    // Word や Excel でコピーした文字には、画像も一緒に付いてくる。文字があるときは、ふつうに文字を貼る
+    if (data.getData('text/plain')) return;
+    e.preventDefault();
+    Array.prototype.slice.call(data.files).forEach(function (f, i) { uploadFile(key, namedPaste(f, i)); });
+  });
+  /** スクリーンショットは、どれも「image.png」という名前になるので、見分けられるように時刻の名前にする */
+  function namedPaste(f, i) {
+    if (f.name && !/^image\.\w+$/i.test(f.name)) return f;
+    const ext = (f.name || '').split('.')[1] || (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    const t = localNow().slice(11, 19).replace(/:/g, ''); // 日付は、サーバーが名前の頭に付ける
+    return new File([f], '貼り付けた画像 ' + t + (i ? '_' + (i + 1) : '') + '.' + ext, { type: f.type });
+  }
   function uploadFile(key, file) {
     if (file.size > MAX_FILE_BYTES) { toast('「' + file.name + '」は大きすぎます（1つ20MBまで）'); return; }
+    if ((state.attach[key] || []).length >= MAX_FILES_PER_POST) { toast('ファイルは1つの投稿に' + MAX_FILES_PER_POST + 'こまでです'); return; }
     const chId = channelForKey(key);
     if (key === '_new') state.attach._newCh = chId;
     const list = state.attach[key] = state.attach[key] || [];
@@ -924,6 +949,8 @@
     reader.onload = function () {
       const base64 = String(reader.result).split(',')[1] || '';
       call('api_upload', token, asId, chId, file.name, file.type, base64).then(function (r) {
+        // アップロードの途中で「やめる」を押したときなど、もう使わないファイルは残さない
+        if (state.attach[key] !== list) { call('api_discardUpload', token, asId, chId, r.id).catch(function () {}); return; }
         Object.assign(item, r, { uploading: false });
         renderAttach(key);
       }).catch(function (e) {
@@ -936,14 +963,15 @@
   }
   function renderAttach(key) {
     // 入力中の文字を消さないよう、添付の表示のところだけを描き直す
-    const box = key === '_new' ? document.querySelector('.composer') : document.querySelector('.thread[data-tid="' + key + '"]');
+    const ed = isEditKey(key) ? document.getElementById(key) : null;
+    const box = ed ? ed.parentNode : key === '_new' ? document.querySelector('.composer') : document.querySelector('.thread[data-tid="' + key + '"]');
     if (!box) return;
-    const old = box.querySelector('.chips');
+    const old = box.querySelector('.chips[data-key="' + key + '"]');
     const html = chipsHtml(key);
     if (old) old.outerHTML = html || '<span></span>';
     else if (html) {
-      const anchor = key === '_new' ? box.querySelector('textarea') : box.querySelector('.replybox');
-      anchor.insertAdjacentHTML(key === '_new' ? 'afterend' : 'beforebegin', html);
+      const anchor = ed || (key === '_new' ? box.querySelector('textarea') : box.querySelector('.replybox'));
+      anchor.insertAdjacentHTML(ed || key === '_new' ? 'afterend' : 'beforebegin', html);
     }
   }
   function removeAttach(key, i) {
@@ -951,7 +979,8 @@
     const f = list.splice(i, 1)[0];
     renderAttach(key);
     // 投稿しなかったファイルは、「チャット添付」フォルダに残らないようにゴミ箱へ移す
-    if (f && f.id) call('api_discardUpload', token, asId, channelForKey(key), f.id).catch(function () {});
+    // （編集で、もとから付いていたファイルを外したときは、フォルダに残す）
+    if (f && f.id && !f.kept) call('api_discardUpload', token, asId, channelForKey(key), f.id).catch(function () {});
   }
   function changeNewCh(v) {
     state.drafts._ch = v;
@@ -1095,18 +1124,36 @@
     renderThreads();
     saveInBackground('gpin:' + tid, 'api_setPin', [tid, t.pinned], flip);
   }
-  function startEdit(pid) { state.editing = pid; delete state.drafts['ed-' + pid]; renderThreads(); const el = document.getElementById('ed-' + pid); if (el) el.focus(); }
-  function cancelEdit() { state.editing = null; renderThreads(); }
+  function startEdit(pid) {
+    if (state.editing) dropEditFiles(state.editing);
+    state.editing = pid; delete state.drafts['ed-' + pid];
+    state.attach['ed-' + pid] = (findPost(pid).files || []).map(function (f) { return Object.assign({ kept: true }, f); });
+    renderThreads(); const el = document.getElementById('ed-' + pid); if (el) el.focus();
+  }
+  /** 編集をやめたとき：新しく足したファイルは使わないので、ゴミ箱へ移す（もとから付いていたファイルはそのまま） */
+  function dropEditFiles(pid) {
+    const key = 'ed-' + pid, chId = channelForKey(key);
+    (state.attach[key] || []).forEach(function (f) { if (f.id && !f.kept && chId) call('api_discardUpload', token, asId, chId, f.id).catch(function () {}); });
+    delete state.attach[key];
+  }
+  function cancelEdit() { if (state.editing) dropEditFiles(state.editing); state.editing = null; renderThreads(); }
   function saveEdit(pid) {
     const text = (document.getElementById('ed-' + pid).value || '').trim();
-    if (!text) { toast('本文を入力してください'); return; }
+    const key = 'ed-' + pid, list = state.attach[key];
+    const files = readyFiles(key);
+    if (!files) return;
+    if (!text && !files.length) { toast('本文を入力するか、ファイルを添付してください'); return; }
     const p = findPost(pid);
-    const old = { body: p.body, editedAt: p.editedAt };
+    const old = { body: p.body, editedAt: p.editedAt, files: p.files };
     p.body = text; p.editedAt = localNow();
-    state.editing = null; delete state.drafts['ed-' + pid];
+    p.files = files.map(function (f) { return { id: f.id, name: f.name, mime: f.mime, url: 'https://drive.google.com/file/d/' + f.id + '/view' }; });
+    state.editing = null; delete state.drafts[key]; delete state.attach[key];
     renderAll();
-    sendInBackground('api_editPost', [pid, text], function (r) { p.editedAt = r.editedAt; }, function () {
-      p.body = old.body; p.editedAt = old.editedAt; renderAll();
+    sendInBackground('api_editPost', [pid, text, files], function (r) { p.editedAt = r.editedAt; p.files = r.files; }, function () {
+      p.body = old.body; p.editedAt = old.editedAt; p.files = old.files;
+      // 書き直した文と足したファイルが消えないよう、編集の画面に戻す
+      if (!state.editing) { state.editing = pid; state.drafts[key] = text; state.attach[key] = list; }
+      renderAll();
     });
   }
   function removePost(pid) {

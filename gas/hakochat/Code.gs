@@ -1,4 +1,4 @@
-// ハコチャット 配布用（2026/12/14 19:49:55 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコチャット 配布用（2026/12/24 23:33:16 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const TZ = 'Asia/Tokyo';
@@ -7,7 +7,7 @@ const BUILD_TARGET = 'prod';
 
 const PROD_DEFAULTS = { club: '', admin: '', ownerName: '' };
 
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 
 const DEFAULT_APP_NAME = 'ハコチャット';
 
@@ -38,7 +38,8 @@ const SCHEMA = {
   members: { name: 'メンバー', cols: [
     ['id', 'ID'], ['email', 'メールアドレス'], ['name', '表示名'], ['role', '区分'], ['grade', '学年'],
     ['isAdmin', 'アプリの管理者'], ['children', '子ども（生徒ID）'], ['status', '状態'], ['notify', 'メール通知'], ['createdAt', '登録日時'],
-    ['notifiedAt', '最後に通知した日時'], ['notifyEmail', '通知の送り先（空ならログインのアドレス）']
+    ['notifiedAt', '最後に通知した日時'], ['notifyEmail', '通知の送り先（空ならログインのアドレス）'],
+    ['firstAt', '初めて開いた日時']
   ] },
   channels: { name: 'チャンネル', cols: [
     ['id', 'ID'], ['folderId', 'フォルダID'], ['no', '番号'], ['name', '名前'], ['type', '種類'],
@@ -346,12 +347,28 @@ function api_init(token, asId) {
 
     if (seedDevContentIfEmpty_()) res.seededJustNow = true;
     perfMark_('見本の確認');
+    try { markFirstOpen_(who); } catch (e) { /* 混み合って記録できなくても、画面は出す。次に開いたときに記録する */ }
     res.ver = dataVersion_(); // 先に版を取ってから読む（読んでいる間に書き込まれても、次の確認で取り直せるように）
     res.home = buildHome_(who.member);
     perfMark_('ホームを作る');
   }
   res.perf = perfResult_({ bytes: JSON.stringify(res.home || {}).length });
   return res;
+}
+
+function markFirstOpen_(who) {
+  if (who.member.firstAt || who.impersonating) return; // 開発用で、ほかの人として表示しているときは記録しない
+  withLock_(function () {
+    const row = findRow_('members', function (x) { return x.id === who.member.id; });
+    if (!row) return;
+    if (!row.firstAt) {
+
+      const used = readAll_('reads').some(function (r) { return r.memberId === row.id; });
+      row.firstAt = used && row.createdAt ? row.createdAt : now_();
+      updateRow_('members', row);
+    }
+    who.member.firstAt = row.firstAt;
+  });
 }
 
 function api_syncChannels(token, asId) {
@@ -421,7 +438,7 @@ function buildHome_(me) {
     const ps = (posts[t.id] || []).sort(function (a, b) { return a.createdAt < b.createdAt ? -1 : 1; });
     const tr = reads[t.id] || {};
 
-    const myRead = tr[me.id] || me.joinedAt || '';
+    const myRead = tr[me.id] || me.firstAt || me.joinedAt || '';
     ps.forEach(function (p) {
       if (p.deleted !== '○' && p.authorId !== me.id && p.createdAt > myRead) unread[t.channelId] = (unread[t.channelId] || 0) + 1;
     });
@@ -780,16 +797,24 @@ function api_reply(token, asId, threadId, body, files) {
   });
 }
 
-function api_editPost(token, asId, postId, body) {
+function api_editPost(token, asId, postId, body, files) {
   const me = requireMember_(token, asId);
-  const text = cleanBody_(body);
   return withLock_(function () {
-    const p = requirePost_(me, postId).post;
+    const r = requirePost_(me, postId), p = r.post;
     if (p.authorId !== me.id) throw new Error('自分の投稿だけ編集できます');
-    p.body = text;
+    const old = parseFiles_(p.files);
+    let fl = old;
+    if (Array.isArray(files)) {
+      if (files.length > MAX_FILES_PER_POST) throw new Error('ファイルは1つの投稿に' + MAX_FILES_PER_POST + 'こまでです');
+      const oldOf = function (id) { return old.filter(function (o) { return o.id === id; })[0]; };
+      const added = checkFiles_(requireChannel_(me, r.thread.channelId), files.filter(function (f) { return !oldOf(f.id); }));
+      fl = files.map(function (f) { return oldOf(f.id) || added.filter(function (a) { return a.id === f.id; })[0]; });
+    }
+    p.body = cleanBody_(body, fl.length);
+    p.files = fl.length ? JSON.stringify(fl) : '';
     p.editedAt = now_();
     updateRow_('posts', p);
-    return { ok: true, editedAt: p.editedAt };
+    return { ok: true, editedAt: p.editedAt, files: fl.map(function (f) { return { id: f.id, name: f.name, mime: f.mime, url: fileUrl_(f.id) }; }) };
   });
 }
 
@@ -1619,7 +1644,7 @@ function isAdmin_(m) {
 
 function publicMember_(m) {
   return {
-    id: m.id, name: m.name, role: m.role, grade: m.grade, joinedAt: m.createdAt || '',
+    id: m.id, name: m.name, role: m.role, grade: m.grade, joinedAt: m.createdAt || '', firstAt: m.firstAt || '',
     isAdmin: isAdmin_(m),
     children: m.children ? m.children.split(',').map(function (s) { return s.trim(); }).filter(String) : []
   };
