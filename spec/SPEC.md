@@ -90,7 +90,7 @@
 | ボタンや説明の言葉 | `index.html` を、画面に出ている言葉で探す |
 | 色の種類を足す | `Code.gs` の `THEME_COLORS`（`id` はほかと重ねない） |
 | スタンプの種類 | `REACTION_KINDS`・`emptyReactions_`（Code.gs）と `postHtml`・`react`（index.html） |
-| 欠席連絡の種類・入れる欄 | `ABS_KINDS`・`api_absence`・`absenceList_` と `absenceFormHtml`・`sendAbsence`・`absencesHtml` |
+| 欠席連絡の種類・入れる欄 | `ABS_KINDS`・`api_absence`・`absenceList_` と `absenceFormHtml`・`sendAbsence`・`absencesHtml`。画面の選択肢は `absenceFormHtml` に別に書いてあるので、種類を足すときは `ABS_KINDS` と**両方**を直す |
 | 保護者へのお知らせメールの文 | `buildDigest_`・`sendMail_` |
 | 上のリンクの数・字数の上限 | `MAX_APP_LINKS`・`saveAppSettings_` |
 | 添付の大きさ・数 | `MAX_FILE_BYTES`（2つのファイルの両方）・`MAX_FILES_PER_POST` |
