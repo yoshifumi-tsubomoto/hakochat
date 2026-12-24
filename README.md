@@ -50,6 +50,7 @@ GitHub（プログラムを配るだけ）
 5. [新しい版への更新](guide/05-koushin.md)
 6. [データと個人情報](guide/06-data.md)
 7. [よくある質問](guide/07-faq.md)
+8. [自分の学校に合わせて直す（Claude に頼む）](guide/08-kaizou.md)（仕様書は [spec/SPEC.md](spec/SPEC.md)）
 
 ## 新しい版が出たら
 
