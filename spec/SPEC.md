@@ -1,6 +1,6 @@
 # ハコチャット 仕様書（直したい先生と、手伝う Claude のために）
 
-**対象の版：v1.0.3**（ソースコード：`gas/hakochat/`）
+**対象の版：v1.0.4**（ソースコード：`gas/hakochat/`）
 
 この仕様書とソースコードを Claude に渡し、「こう直したい」と頼むためのものです。
 
@@ -132,4 +132,4 @@ function api_setMemo(token, asId, threadId, text) {
 貼り替え方と、新しい版が出たときの入れ直し方は [guide/08-kaizou.md](../guide/08-kaizou.md)。入れ直すときは、`moto/gas` と直した `gas` のちがいを出し、新しい版の `gas` に1つずつ入れ直して、`node tools/check.js` を通す。
 
 ## 7. ライセンス
-Apache License 2.0。自分の学校で使うために直すだけなら、何も書かなくてよい。人に渡すときは `LICENSE` と `NOTICE` を付け、もとの版（v1.0.3）と、どこを変えたかを書く。
+Apache License 2.0。自分の学校で使うために直すだけなら、何も書かなくてよい。人に渡すときは `LICENSE` と `NOTICE` を付け、もとの版（v1.0.4）と、どこを変えたかを書く。

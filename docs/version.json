@@ -1,7 +1,15 @@
 {
-  "version": "1.0.3",
+  "version": "1.0.4",
   "url": "https://github.com/yoshifumi-tsubomoto/hakochat/blob/main/guide/05-koushin.md",
   "history": [
+    {
+      "version": "1.0.4",
+      "date": "2026-12-26",
+      "notes": [
+        "ファイルを、ドラッグ＆ドロップで添付できるようにしました。エクスプローラーなどから、新しいスレッド・スレッド・編集中の投稿の枠の中に落とすと付きます（「投稿する」「送信」「保存」を押すまでは投稿されません）",
+        "更新のしかた：コード.gs と index.html を貼り替えて、新しいバージョンでデプロイしてください（appsscript.json と権限は変わりません）"
+      ]
+    },
     {
       "version": "1.0.3",
       "date": "2026-12-24",
