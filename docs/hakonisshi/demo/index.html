@@ -4735,6 +4735,10 @@ function teacherAppSettings_() {
   .tk-est { flex-wrap: wrap; }
   .tk-est input { width: 5em; }
   .tk-est #tkFPeople { width: 4em; }
+  .who-h { font-size: 13px; font-weight: 700; margin-top: 6px; }
+  .who-others { margin-top: 6px; }
+  .who-others > summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--accent); padding: 6px 0; overflow-wrap: anywhere; }
+  .who-picked { color: var(--ink, inherit); font-weight: 400; }
   .tk-who-list { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); max-height: 30vh; margin: 6px 0; }
   .tk-who-list label { padding: 6px 8px; gap: 6px; flex-wrap: wrap; font-size: 14px; }
   .tk-who-list label.other { color: var(--muted); }
@@ -5259,7 +5263,7 @@ function teacherAppSettings_() {
         <span class="hint">何人でするかも入れてください（2人で1時間ずつなら「1時間 × 2人 ＝ のべ2時間」）。かけた時間も、全員の分を足して数えます。人数は、担当を選ぶとその人数になります</span></div>
       <div class="field">優先度<span class="seg" id="tkFPri"></span></div>
       <label class="field">つながる締切・目標<select id="tkFMs"></select></label>
-      <div class="field">担当（複数選べます。空のままなら「担当者募集中」。棒は、この先2週間の 担当 ／ 使える時間）<div id="tkFWho" class="checks tk-who-list"></div>
+      <div class="field">担当（複数選べます。空のままなら「担当者募集中」。棒は、この先2週間の 担当 ／ 使える時間）<div id="tkFWho" class="who-box"></div>
         <p class="hint" id="tkWhoHint"></p></div>
       <label class="field" id="tkFStateWrap">状態<select id="tkFState"><option>未着手</option><option>進行中</option><option>完了</option><option>中止</option></select></label>
       <div id="tkHistory" class="tk-history"></div>
@@ -5398,6 +5402,15 @@ function teacherAppSettings_() {
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.9.5",
+      "date": "2026-12-28",
+      "items": [
+        {
+          "text": "タスクの担当を選ぶところを、「この班の人」と「班以外の人」に分けました。班以外の人は、押すと出ます（「✂ 分ける」の画面も同じです）"
+        }
+      ]
+    },
     {
       "v": "1.9.4",
       "date": "2026-12-28",
@@ -9474,6 +9487,28 @@ function teacherAppSettings_() {
     $('tkFMs').value = list.some(m => m.id === cur) ? cur : '';
   }
 
+  function whoGroups(ids, tid, cls, makeLabel, wants, open) {
+    const inTheme = id => (S.boot.memberThemes[id] || []).includes(tid);
+    const grid = list => el('div', { class: cls }, ...list.map(makeLabel));
+    const own = ids.filter(inTheme), others = ids.filter(id => !inTheme(id));
+    if (tid === MS_ALL || !others.length) return [grid(ids)]; // 部全体のタスクは分けない
+    return [
+      own.length ? el('div', { class: 'who-h' }, `この班の人（${own.length}人）`) : el('div', { class: 'who-h' }, 'この班に入っている人はいません'),
+      own.length ? grid(own) : null,
+      el('details', { class: 'who-others', open: open || !own.length, 'data-wants': (wants || []).filter(id => others.includes(id)).join(',') },
+        el('summary', {}, `班以外の人（${others.length}人）`, el('span', { class: 'who-picked' })), grid(others)),
+    ].filter(Boolean);
+  }
+
+  function updateOthersSummary(box) {
+    const d = box.querySelector('.who-others');
+    if (!d) return;
+    const picked = Array.from(d.querySelectorAll('input:checked')).map(i => i.value);
+    const wants = (d.dataset.wants || '').split(',').filter(id => id && !picked.includes(id));
+    d.querySelector('.who-picked').textContent = (picked.length ? `　✓ ${picked.map(taskName).join('・')}` : '') +
+      (wants.length ? `　🙋 ${wants.map(taskName).join('・')}` : '');
+  }
+
   function renderWhoChecks(chosen) {
     const box = $('tkFWho');
     if (chosen == null) chosen = Array.from(box.querySelectorAll('input:checked')).map(i => i.value);
@@ -9490,7 +9525,9 @@ function teacherAppSettings_() {
     ids.forEach(id => { S.tkLoad[id] = { cur: assignedUntil(id, until, t ? t.id : null), cap: availSum(id, S.boot.today, until) }; });
     const ratio = id => (S.tkLoad[id].cap > 0 ? S.tkLoad[id].cur / S.tkLoad[id].cap : 50 + S.tkLoad[id].cur);
     ids.sort((a, b) => (inTheme(b) - inTheme(a)) || (ratio(a) - ratio(b)));
-    box.replaceChildren(...ids.map(id => {
+    const wasOpen = !!(box.querySelector('.who-others') || {}).open && S.tkWhoFor === (t ? t.id : 'new') && $('tkDialog').open;
+    S.tkWhoFor = t ? t.id : 'new';
+    box.replaceChildren(...whoGroups(ids, tid, 'checks tk-who-list', id => {
       const m = S.memberById.get(id);
       const self = id === me.memberId;
       const cb = el('input', { type: 'checkbox', value: id, checked: chosen.includes(id), disabled: !can && !(self && !t) });
@@ -9500,7 +9537,7 @@ function teacherAppSettings_() {
         t && t.wants.includes(id) ? el('span', { class: 'tk-tag want' }, '🙋やってみたい') : null,
         m && m.weekend === false ? el('span', { class: 'tk-tag' }, '平日のみ') : null,
         el('span', { class: 'ld-mini', 'data-id': id }));
-    }));
+    }, t ? t.wants : [], wasOpen));
     updateWhoHint();
   }
 
@@ -9509,6 +9546,7 @@ function teacherAppSettings_() {
     const me = S.boot.me;
     const tid = $('tkFTheme').value;
     const chosen = Array.from($('tkFWho').querySelectorAll('input:checked')).map(i => i.value);
+    updateOthersSummary($('tkFWho'));
     if (!S.tkPeopleTouched && chosen.length && Number($('tkFPeople').value) !== chosen.length) {
       $('tkFPeople').value = String(chosen.length);
       const per = $('tkFPer').value;
@@ -9720,6 +9758,7 @@ function teacherAppSettings_() {
     const sync = () => {
       const ids = Array.from(row.querySelectorAll('.sp-who input:checked')).map(i => i.value);
       if (!touched && ids.length) num.value = String(ids.length);
+      updateOthersSummary(row);
       whoSum.textContent = ids.length ? `担当：${ids.map(taskName).join('・')}` : '担当者募集中';
       const n = Math.max(1, Math.round(Number(num.value) || 1));
       total.textContent = per.value === '' ? '—' : `${hrs(Math.round(Number(per.value) * n * 2) / 2)}h`;
@@ -9728,8 +9767,8 @@ function teacherAppSettings_() {
     per.addEventListener('input', () => sync());
     num.addEventListener('input', () => { touched = true; sync(); });
     const who = el('details', { class: 'sp-who' }, whoSum,
-      el('div', { class: 'sp-wholist' }, ...people.map(id => el('label', {}, el('input', { type: 'checkbox', value: id, checked: orig.includes(id), onchange: () => sync() }),
-        taskName(id), t.wants.includes(id) ? el('span', { class: 'tk-tag want' }, '🙋やってみたい') : null))));
+      ...whoGroups(people, t.themeId, 'sp-wholist', id => el('label', {}, el('input', { type: 'checkbox', value: id, checked: orig.includes(id), onchange: () => sync() }),
+        taskName(id), t.wants.includes(id) ? el('span', { class: 'tk-tag want' }, '🙋やってみたい') : null), t.wants));
     const row = el('div', { class: 'sp-row' }, title,
       el('button', { type: 'button', class: 'ghost sp-x', title: 'この行を消す', 'aria-label': 'この行を消す', onclick: () => { row.remove(); updateSplitSum(); } }, '×'),
       el('div', { class: 'sp-time' }, '1人あたり', per, '時間 ×', num, '人 ＝ のべ ', total), who);

@@ -1,4 +1,4 @@
-// ハコ日誌 配布用（2026/12/28 14:51:45 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコ日誌 配布用（2026/12/28 15:01:22 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 const SHEET = {
   CONFIG: '設定',
   MEMBERS: '部員',

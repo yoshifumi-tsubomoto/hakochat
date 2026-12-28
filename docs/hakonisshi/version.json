@@ -1,7 +1,14 @@
 {
-  "version": "1.9.4",
+  "version": "1.9.5",
   "url": "https://github.com/yoshifumi-tsubomoto/hakochat/blob/main/hakonisshi/guide/05-koushin.md",
   "history": [
+    {
+      "version": "1.9.5",
+      "date": "2026-12-28",
+      "notes": [
+        "タスクの担当を選ぶところを、「この班の人」と「班以外の人」に分けました。班以外の人は、押すと出ます（「✂ 分ける」の画面も同じです）"
+      ]
+    },
     {
       "version": "1.9.4",
       "date": "2026-12-28",
