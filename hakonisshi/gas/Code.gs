@@ -1,6 +1,4 @@
-// ハコ日誌 配布用（2026/12/20 8:34:42 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
-
-
+// ハコ日誌 配布用（2026/12/28 14:51:45 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 const SHEET = {
   CONFIG: '設定',
   MEMBERS: '部員',
@@ -39,7 +37,7 @@ const HEADERS = {
   [SHEET.READ]: ['メール', 'スレッド', '既読日時'],
   [SHEET.MILESTONE]: ['ID', 'テーマID', '種類', '内容', '期限', '状態', '登録者', '登録日時', '更新日時', 'メモ'],
   [SHEET.TASK]: ['タスクID', 'テーマID', 'マイルストーンID', '内容', '完了の条件', '優先度', '担当', '確認中', 'やってみたい',
-                 '見込み時間', '期限', '状態', '困っている', '作成者', '作成日時', '更新日時', '完了日時', '完了にした人', 'メモ', '残り時間'],
+                 '見込み時間', '期限', '状態', '困っている', '作成者', '作成日時', '更新日時', '完了日時', '完了にした人', 'メモ', '残り時間', '元のタスク', '終わった分'],
   [SHEET.TASKLOG]: ['日時', 'メール', '名前', 'タスクID', '何をしたか', '前', '後'],
 
   [SHEET.HIDDEN]: ['メール', '種類', 'ID', '隠した日時'],
@@ -1525,7 +1523,7 @@ function apiFns_() {
     saveAppSettings, saveAvail, saveDayPlan, saveField, saveMemberThemes,
     saveMilestone, saveScheduleOrder, saveScheduleTeams, saveScheduleWidths, saveTask,
     saveTeamPlan, saveTheme, setMilestoneState, setTaskRemaining, setTaskState,
-    setTaskStuck, wantTask, loginSettings, loginSecret, saveLoginUrl,
+    setTaskStuck, splitTask, unsplitTask, wantTask, loginSettings, loginSecret, saveLoginUrl,
   };
 }
 
@@ -2750,7 +2748,8 @@ function renameThemeInBelong_0_(ss, oldName, newName) {
 
 const TASK_STATES = ['未着手', '進行中', '完了', '中止'];
 const TASK_PRIORITIES = ['必ず', 'できれば', '余裕があれば'];
-const TASK_COLS = 20;
+const TASK_SPLIT = '分けた'; // 「✂ 分ける」で細かく分けた元のタスク。画面の「状態」からは選べない
+const TASK_COLS = 22;
 const TASK_NOTIF_LIMIT = 30;
 
 function readTasks_() {
@@ -2781,6 +2780,8 @@ function readTasks_() {
       memo: String(r[18] || ''),
 
       remain: r[19] === '' || r[19] == null || !Number.isFinite(Number(r[19])) ? '' : Number(r[19]),
+      parent: String(r[20] || ''),   // 元のタスクのID（「✂ 分ける」で作ったもの）
+      doneNote: String(r[21] || ''), // 分けたときに、もう終わっていたこと（元のタスクに書く）
     }))
     .filter(t => t.id && t.state !== '削除');
 }
@@ -2797,8 +2798,8 @@ function writeTask_0_(sh, t) {
   const row = [t.id, t.themeId, t.msId, t.title, t.cond, t.priority, t.assignees.join(','), t.pending.join(','),
     t.wants.join(','), t.est, t.due ? parseKey_(t.due) : '', t.state, t.stuck, t.createdBy,
     t.created ? new Date(t.created) : '', t.updated ? new Date(t.updated) : '', t.doneAt ? new Date(t.doneAt) : '',
-    t.doneBy, t.memo, t.remain === undefined ? '' : t.remain];
-  [2, 3, 4, 5, 7, 8, 9, 13, 19].forEach(c => sh.getRange(t.row, c).setNumberFormat('@')); // 文字として入れる
+    t.doneBy, t.memo, t.remain === undefined ? '' : t.remain, t.parent || '', t.doneNote || ''];
+  [2, 3, 4, 5, 7, 8, 9, 13, 19, 21, 22].forEach(c => sh.getRange(t.row, c).setNumberFormat('@')); // 文字として入れる
   sh.getRange(t.row, 1, 1, TASK_COLS).setValues([row]);
   sh.getRange(t.row, 11).setNumberFormat('yyyy/mm/dd');
   sh.getRange(t.row, 15, 1, 3).setNumberFormat('yyyy/mm/dd hh:mm');
@@ -2867,6 +2868,7 @@ function taskView_(ctx, t, assignedByMe) {
     mySpent: (ctx.mySpent && ctx.mySpent[t.id]) || {},    // 自分が記録した時間（日付 → 時間）
     remain: t.remain !== '' ? t.remain : (t.est !== '' ? Math.max(0, t.est - ((ctx.spent && ctx.spent[t.id]) || 0)) : ''),
     remainSet: t.remain !== '',
+    parent: t.parent, doneNote: t.doneNote,
     ai: t.memo === 'AI案', // 🤖 AI の案から足したもの
     lastMove: (ctx.lastMove && ctx.lastMove[t.id]) || '',     // 最後に動いた日（履歴・時間の記録）
     stuckSince: t.stuck ? ((ctx.stuckSince && ctx.stuckSince[t.id]) || '') : '', // 🆘 を付けた日
@@ -2966,6 +2968,10 @@ function findTask_(id) {
   return t;
 }
 
+function notSplit_(t) {
+  if (t.state === TASK_SPLIT) throw new Error('このタスクは、もう細かく分けてあります。分けたタスクのほうを変えてください。');
+}
+
 function taskLock_(fn) {
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -3024,6 +3030,7 @@ function saveTask(p) {
     const now = Date.now();
     if (p.id) {
       const t = findTask_(p.id);
+      notSplit_(t);
       if (!canWorkTask_(ctx, t) && !canAssignTask_(ctx, t.themeId)) throw new Error('このタスクは変更できません。');
       const changes = [];
       const set = (key, label, v, fmt) => {
@@ -3074,6 +3081,7 @@ function setTaskState(id, state) {
   if (!TASK_STATES.includes(state)) throw new Error('状態が正しくありません。');
   return taskLock_(() => {
     const t = findTask_(id);
+    notSplit_(t);
     if (!canWorkTask_(ctx, t)) throw new Error('このタスクの状態は、担当・作った人・リーダー・先生が変えられます。');
     if (state === '中止' && !canManageTask_(ctx, t)) throw new Error('中止にできるのは、作った人・リーダー・先生だけです。');
     if (t.state === state) return { tasks: getTasks_(ctx) };
@@ -3129,6 +3137,7 @@ function wantTask(id, on) {
   if (!me) throw new Error('「やってみたい」は部員だけが押せます。');
   return taskLock_(() => {
     const t = findTask_(id);
+    notSplit_(t);
     if (t.assignees.includes(me)) return { tasks: getTasks_(ctx) };
     const has = t.wants.includes(me);
     if (on && !has) {
@@ -3155,6 +3164,7 @@ function setTaskStuck(id, reason) {
   return taskLock_(() => {
     const t = findTask_(id);
     if (!canWorkTask_(ctx, t)) throw new Error('このタスクは、担当・作った人・リーダー・先生が変えられます。');
+    notSplit_(t);
     if (t.stuck === text) return { tasks: getTasks_(ctx) };
     logTask_(ctx, t.id, text ? '困っている' : '困っているを取り消し', t.stuck, text);
     t.stuck = text;
@@ -3181,6 +3191,7 @@ function deleteTask0_(id) {
   const ctx = taskContext_();
   return taskLock_(() => {
     const t = findTask_(id);
+    notSplit_(t); // かけた時間の記録と、分けたタスクの「元」が残っているため
     if (!canManageTask_(ctx, t)) throw new Error('削除できるのは、作った人・リーダー・先生だけです。');
     logTask_(ctx, t.id, '削除', t.title, '');
     SpreadsheetApp.getActive().getSheetByName(SHEET.TASK).getRange(t.row, 12).setValue('削除');
@@ -3224,6 +3235,101 @@ function markTaskNotifsRead0_(ids) {
     });
   });
   return true;
+}
+
+const SPLIT_MAX = 15; // 一度に分けられる数
+
+function splitTask(id, p) {
+  gate_(); // 使ってよい人かを確かめる
+  const ctx = taskContext_();
+  p = p || {};
+  const line = (v, n) => cleanText_(v).replace(/\s*\n\s*/g, ' ').slice(0, n);
+  const items = (Array.isArray(p.items) ? p.items : []).map(x => {
+    const est = x.est === '' || x.est == null ? '' : Math.round(Number(x.est) * 2) / 2;
+    if (est !== '' && (!Number.isFinite(est) || est < 0 || est > 100)) throw new Error('時間は 0〜100 の数で入れてください。');
+    return { title: line(x.title, 80), est: est === 0 ? '' : est, who: Array.from(new Set((Array.isArray(x.who) ? x.who : []).map(String).filter(Boolean))) };
+  }).filter(x => x.title);
+  const doneNote = line(p.doneNote, 120);
+  if (items.length > SPLIT_MAX) throw new Error(`一度に分けられるのは${SPLIT_MAX}個までです。`);
+  return taskLock_(() => {
+    const t = findTask_(id);
+    if (!canWorkTask_(ctx, t)) throw new Error('このタスクを分けられるのは、担当・作った人・リーダー・先生です。');
+    const again = t.state === TASK_SPLIT;
+    if (!again && t.state !== '未着手' && t.state !== '進行中') throw new Error('終わったタスクは分けられません。');
+    if (!again && !items.length) throw new Error('これからやる分を書いてください。全部終わっているときは「✓ 完了」を押してください。');
+    if (!again && items.length < 2 && !doneNote) throw new Error('2つ以上に分けるか、「もう終わった分」を書いてください。');
+    if (again && !items.length && doneNote === t.doneNote) return { tasks: getTasks_(ctx) };
+    items.forEach(x => x.who.forEach(m => {
+      if (!ctx.studentIds.has(m)) throw new Error('担当に選んだ部員が見つかりません。');
+      if (m === ctx.me.memberId || t.assignees.includes(m)) return;
+      if (!canAssignTask_(ctx, t.themeId)) throw new Error('ほかの人を担当に入れられるのは、その班のリーダーと先生だけです。');
+    }));
+    const ss = SpreadsheetApp.getActive();
+    ensureHeaderColumns_(ss); // 「元のタスク」「終わった分」の見出しがまだないとき
+    const sh = ss.getSheetByName(SHEET.TASK);
+    const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+    let no = Math.max(0, ...rows.map(r => { const m = String(r[0]).match(/^K(\d+)$/); return m ? Number(m[1]) : 0; }));
+    const now = Date.now();
+    items.forEach(x => {
+      no++;
+      const c = { row: sh.getLastRow() + 1, id: 'K' + String(no).padStart(4, '0'), themeId: t.themeId, msId: t.msId, title: x.title, cond: '',
+        priority: t.priority, assignees: [], pending: [], wants: x.who.length ? [] : t.wants.slice(), est: x.est, due: t.due, state: '未着手', stuck: '',
+        createdBy: ctx.me.email, created: now, updated: now, doneAt: 0, doneBy: '', memo: '', remain: '', parent: t.id, doneNote: '' };
+      logTask_(ctx, c.id, '作成（✂ 分けた）', t.title, x.title);
+
+      x.who.filter(m => t.assignees.includes(m)).forEach(m => {
+        c.assignees.push(m);
+        if (t.pending.includes(m)) c.pending.push(m);
+        logTask_(ctx, c.id, '担当に入れた', '', m);
+      });
+      if (x.who.length > c.assignees.length) {
+        c.wants = t.wants.slice(); // 元のタスクで手を挙げていた人なら、確認なしで担当になる
+        applyAssignees_(ctx, c, x.who);
+        c.wants = [];
+      }
+      writeTask_(sh, c);
+    });
+    if (items.length) {
+      logTask_(ctx, t.id, again ? '分けたタスクを足した' : TASK_SPLIT, again ? '' : t.state, items.map(x => x.title).join('／'));
+      notifyTask_(ctx, t.assignees.concat(t.wants).map(m => ctx.email[m]).concat([t.createdBy]), TASK_SPLIT, t,
+        again ? `「${shortTitle_(t.title)}」に、分けたタスクが${items.length}個足されました` : `「${shortTitle_(t.title)}」が${items.length}個のタスクに分かれました`);
+    }
+    if (doneNote !== t.doneNote) logTask_(ctx, t.id, '終わった分を変更', t.doneNote, doneNote);
+    t.doneNote = doneNote;
+    if (!again) {
+      t.state = TASK_SPLIT;
+      t.doneAt = now; // 分けた日（バーンアップで、この日からは「かけた時間」だけを元のタスクの量にする）
+      t.doneBy = ctx.me.name || ctx.me.email;
+    }
+    t.updated = now;
+    writeTask_(sh, t);
+    return { tasks: getTasks_(ctx) };
+  });
+}
+
+function unsplitTask(id) {
+  gate_(); // 使ってよい人かを確かめる
+  const ctx = taskContext_();
+  return taskLock_(() => {
+    const t = findTask_(id);
+    if (t.state !== TASK_SPLIT) return { tasks: getTasks_(ctx) };
+    if (!canWorkTask_(ctx, t)) throw new Error('元に戻せるのは、担当・作った人・リーダー・先生です。');
+    const kids = readTasks_().filter(c => c.parent === t.id);
+    const timed = new Set(readTaskTimes_().map(r => r.taskId));
+    const used = kids.find(c => c.state !== '未着手' || timed.has(c.id));
+    if (used) throw new Error(`「${shortTitle_(used.title)}」をもう始めているので、元に戻せません。`);
+    if (kids.some(c => !canManageTask_(ctx, c))) throw new Error('元に戻せるのは、分けた人・リーダー・先生だけです。');
+    const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASK);
+    kids.forEach(c => { logTask_(ctx, c.id, '削除', c.title, ''); sh.getRange(c.row, 12).setValue('削除'); });
+    const log = readTaskHistory_().filter(h => h.taskId === t.id && h.action === TASK_SPLIT).pop();
+    t.state = log && log.before === '未着手' ? '未着手' : '進行中';
+    t.doneAt = 0;
+    t.doneBy = '';
+    t.updated = Date.now();
+    logTask_(ctx, t.id, '分けるのをやめた', '', '');
+    writeTask_(sh, t); // 表のキャッシュもここで捨てる
+    return { tasks: getTasks_(ctx) };
+  });
 }
 
 function readTaskTimes_() {
@@ -3286,6 +3392,7 @@ function setTaskRemaining(id, hours) {
   if (!Number.isFinite(h) || h < 0 || h > 100) throw new Error('残り時間は 0〜100 の数で入れてください。');
   return taskLock_(() => {
     const t = findTask_(id);
+    notSplit_(t);
     if (!canWorkTask_(ctx, t)) throw new Error('このタスクは、担当・作った人・リーダー・先生が変えられます。');
     if (t.remain === h) return { tasks: getTasks_(ctx) };
     logTask_(ctx, t.id, '残り時間を変更', t.remain === '' ? '' : t.remain + '時間', h + '時間');

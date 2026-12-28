@@ -388,8 +388,6 @@ function __seed() {
   [SHEET.SYNCLOG].forEach((n) => put(n, []));
 }
 
-
-
 const SHEET = {
   CONFIG: '設定',
   MEMBERS: '部員',
@@ -428,7 +426,7 @@ const HEADERS = {
   [SHEET.READ]: ['メール', 'スレッド', '既読日時'],
   [SHEET.MILESTONE]: ['ID', 'テーマID', '種類', '内容', '期限', '状態', '登録者', '登録日時', '更新日時', 'メモ'],
   [SHEET.TASK]: ['タスクID', 'テーマID', 'マイルストーンID', '内容', '完了の条件', '優先度', '担当', '確認中', 'やってみたい',
-                 '見込み時間', '期限', '状態', '困っている', '作成者', '作成日時', '更新日時', '完了日時', '完了にした人', 'メモ', '残り時間'],
+                 '見込み時間', '期限', '状態', '困っている', '作成者', '作成日時', '更新日時', '完了日時', '完了にした人', 'メモ', '残り時間', '元のタスク', '終わった分'],
   [SHEET.TASKLOG]: ['日時', 'メール', '名前', 'タスクID', '何をしたか', '前', '後'],
 
   [SHEET.HIDDEN]: ['メール', '種類', 'ID', '隠した日時'],
@@ -1914,7 +1912,7 @@ function apiFns_() {
     saveAppSettings, saveAvail, saveDayPlan, saveField, saveMemberThemes,
     saveMilestone, saveScheduleOrder, saveScheduleTeams, saveScheduleWidths, saveTask,
     saveTeamPlan, saveTheme, setMilestoneState, setTaskRemaining, setTaskState,
-    setTaskStuck, wantTask, loginSettings, loginSecret, saveLoginUrl,
+    setTaskStuck, splitTask, unsplitTask, wantTask, loginSettings, loginSecret, saveLoginUrl,
   };
 }
 
@@ -3139,7 +3137,8 @@ function renameThemeInBelong_0_(ss, oldName, newName) {
 
 const TASK_STATES = ['未着手', '進行中', '完了', '中止'];
 const TASK_PRIORITIES = ['必ず', 'できれば', '余裕があれば'];
-const TASK_COLS = 20;
+const TASK_SPLIT = '分けた'; // 「✂ 分ける」で細かく分けた元のタスク。画面の「状態」からは選べない
+const TASK_COLS = 22;
 const TASK_NOTIF_LIMIT = 30;
 
 function readTasks_() {
@@ -3170,6 +3169,8 @@ function readTasks_() {
       memo: String(r[18] || ''),
 
       remain: r[19] === '' || r[19] == null || !Number.isFinite(Number(r[19])) ? '' : Number(r[19]),
+      parent: String(r[20] || ''),   // 元のタスクのID（「✂ 分ける」で作ったもの）
+      doneNote: String(r[21] || ''), // 分けたときに、もう終わっていたこと（元のタスクに書く）
     }))
     .filter(t => t.id && t.state !== '削除');
 }
@@ -3186,8 +3187,8 @@ function writeTask_0_(sh, t) {
   const row = [t.id, t.themeId, t.msId, t.title, t.cond, t.priority, t.assignees.join(','), t.pending.join(','),
     t.wants.join(','), t.est, t.due ? parseKey_(t.due) : '', t.state, t.stuck, t.createdBy,
     t.created ? new Date(t.created) : '', t.updated ? new Date(t.updated) : '', t.doneAt ? new Date(t.doneAt) : '',
-    t.doneBy, t.memo, t.remain === undefined ? '' : t.remain];
-  [2, 3, 4, 5, 7, 8, 9, 13, 19].forEach(c => sh.getRange(t.row, c).setNumberFormat('@')); // 文字として入れる
+    t.doneBy, t.memo, t.remain === undefined ? '' : t.remain, t.parent || '', t.doneNote || ''];
+  [2, 3, 4, 5, 7, 8, 9, 13, 19, 21, 22].forEach(c => sh.getRange(t.row, c).setNumberFormat('@')); // 文字として入れる
   sh.getRange(t.row, 1, 1, TASK_COLS).setValues([row]);
   sh.getRange(t.row, 11).setNumberFormat('yyyy/mm/dd');
   sh.getRange(t.row, 15, 1, 3).setNumberFormat('yyyy/mm/dd hh:mm');
@@ -3256,6 +3257,7 @@ function taskView_(ctx, t, assignedByMe) {
     mySpent: (ctx.mySpent && ctx.mySpent[t.id]) || {},    // 自分が記録した時間（日付 → 時間）
     remain: t.remain !== '' ? t.remain : (t.est !== '' ? Math.max(0, t.est - ((ctx.spent && ctx.spent[t.id]) || 0)) : ''),
     remainSet: t.remain !== '',
+    parent: t.parent, doneNote: t.doneNote,
     ai: t.memo === 'AI案', // 🤖 AI の案から足したもの
     lastMove: (ctx.lastMove && ctx.lastMove[t.id]) || '',     // 最後に動いた日（履歴・時間の記録）
     stuckSince: t.stuck ? ((ctx.stuckSince && ctx.stuckSince[t.id]) || '') : '', // 🆘 を付けた日
@@ -3355,6 +3357,10 @@ function findTask_(id) {
   return t;
 }
 
+function notSplit_(t) {
+  if (t.state === TASK_SPLIT) throw new Error('このタスクは、もう細かく分けてあります。分けたタスクのほうを変えてください。');
+}
+
 function taskLock_(fn) {
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -3413,6 +3419,7 @@ function saveTask(p) {
     const now = Date.now();
     if (p.id) {
       const t = findTask_(p.id);
+      notSplit_(t);
       if (!canWorkTask_(ctx, t) && !canAssignTask_(ctx, t.themeId)) throw new Error('このタスクは変更できません。');
       const changes = [];
       const set = (key, label, v, fmt) => {
@@ -3463,6 +3470,7 @@ function setTaskState(id, state) {
   if (!TASK_STATES.includes(state)) throw new Error('状態が正しくありません。');
   return taskLock_(() => {
     const t = findTask_(id);
+    notSplit_(t);
     if (!canWorkTask_(ctx, t)) throw new Error('このタスクの状態は、担当・作った人・リーダー・先生が変えられます。');
     if (state === '中止' && !canManageTask_(ctx, t)) throw new Error('中止にできるのは、作った人・リーダー・先生だけです。');
     if (t.state === state) return { tasks: getTasks_(ctx) };
@@ -3518,6 +3526,7 @@ function wantTask(id, on) {
   if (!me) throw new Error('「やってみたい」は部員だけが押せます。');
   return taskLock_(() => {
     const t = findTask_(id);
+    notSplit_(t);
     if (t.assignees.includes(me)) return { tasks: getTasks_(ctx) };
     const has = t.wants.includes(me);
     if (on && !has) {
@@ -3544,6 +3553,7 @@ function setTaskStuck(id, reason) {
   return taskLock_(() => {
     const t = findTask_(id);
     if (!canWorkTask_(ctx, t)) throw new Error('このタスクは、担当・作った人・リーダー・先生が変えられます。');
+    notSplit_(t);
     if (t.stuck === text) return { tasks: getTasks_(ctx) };
     logTask_(ctx, t.id, text ? '困っている' : '困っているを取り消し', t.stuck, text);
     t.stuck = text;
@@ -3570,6 +3580,7 @@ function deleteTask0_(id) {
   const ctx = taskContext_();
   return taskLock_(() => {
     const t = findTask_(id);
+    notSplit_(t); // かけた時間の記録と、分けたタスクの「元」が残っているため
     if (!canManageTask_(ctx, t)) throw new Error('削除できるのは、作った人・リーダー・先生だけです。');
     logTask_(ctx, t.id, '削除', t.title, '');
     SpreadsheetApp.getActive().getSheetByName(SHEET.TASK).getRange(t.row, 12).setValue('削除');
@@ -3613,6 +3624,101 @@ function markTaskNotifsRead0_(ids) {
     });
   });
   return true;
+}
+
+const SPLIT_MAX = 15; // 一度に分けられる数
+
+function splitTask(id, p) {
+  gate_(); // 使ってよい人かを確かめる
+  const ctx = taskContext_();
+  p = p || {};
+  const line = (v, n) => cleanText_(v).replace(/\s*\n\s*/g, ' ').slice(0, n);
+  const items = (Array.isArray(p.items) ? p.items : []).map(x => {
+    const est = x.est === '' || x.est == null ? '' : Math.round(Number(x.est) * 2) / 2;
+    if (est !== '' && (!Number.isFinite(est) || est < 0 || est > 100)) throw new Error('時間は 0〜100 の数で入れてください。');
+    return { title: line(x.title, 80), est: est === 0 ? '' : est, who: Array.from(new Set((Array.isArray(x.who) ? x.who : []).map(String).filter(Boolean))) };
+  }).filter(x => x.title);
+  const doneNote = line(p.doneNote, 120);
+  if (items.length > SPLIT_MAX) throw new Error(`一度に分けられるのは${SPLIT_MAX}個までです。`);
+  return taskLock_(() => {
+    const t = findTask_(id);
+    if (!canWorkTask_(ctx, t)) throw new Error('このタスクを分けられるのは、担当・作った人・リーダー・先生です。');
+    const again = t.state === TASK_SPLIT;
+    if (!again && t.state !== '未着手' && t.state !== '進行中') throw new Error('終わったタスクは分けられません。');
+    if (!again && !items.length) throw new Error('これからやる分を書いてください。全部終わっているときは「✓ 完了」を押してください。');
+    if (!again && items.length < 2 && !doneNote) throw new Error('2つ以上に分けるか、「もう終わった分」を書いてください。');
+    if (again && !items.length && doneNote === t.doneNote) return { tasks: getTasks_(ctx) };
+    items.forEach(x => x.who.forEach(m => {
+      if (!ctx.studentIds.has(m)) throw new Error('担当に選んだ部員が見つかりません。');
+      if (m === ctx.me.memberId || t.assignees.includes(m)) return;
+      if (!canAssignTask_(ctx, t.themeId)) throw new Error('ほかの人を担当に入れられるのは、その班のリーダーと先生だけです。');
+    }));
+    const ss = SpreadsheetApp.getActive();
+    ensureHeaderColumns_(ss); // 「元のタスク」「終わった分」の見出しがまだないとき
+    const sh = ss.getSheetByName(SHEET.TASK);
+    const rows = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+    let no = Math.max(0, ...rows.map(r => { const m = String(r[0]).match(/^K(\d+)$/); return m ? Number(m[1]) : 0; }));
+    const now = Date.now();
+    items.forEach(x => {
+      no++;
+      const c = { row: sh.getLastRow() + 1, id: 'K' + String(no).padStart(4, '0'), themeId: t.themeId, msId: t.msId, title: x.title, cond: '',
+        priority: t.priority, assignees: [], pending: [], wants: x.who.length ? [] : t.wants.slice(), est: x.est, due: t.due, state: '未着手', stuck: '',
+        createdBy: ctx.me.email, created: now, updated: now, doneAt: 0, doneBy: '', memo: '', remain: '', parent: t.id, doneNote: '' };
+      logTask_(ctx, c.id, '作成（✂ 分けた）', t.title, x.title);
+
+      x.who.filter(m => t.assignees.includes(m)).forEach(m => {
+        c.assignees.push(m);
+        if (t.pending.includes(m)) c.pending.push(m);
+        logTask_(ctx, c.id, '担当に入れた', '', m);
+      });
+      if (x.who.length > c.assignees.length) {
+        c.wants = t.wants.slice(); // 元のタスクで手を挙げていた人なら、確認なしで担当になる
+        applyAssignees_(ctx, c, x.who);
+        c.wants = [];
+      }
+      writeTask_(sh, c);
+    });
+    if (items.length) {
+      logTask_(ctx, t.id, again ? '分けたタスクを足した' : TASK_SPLIT, again ? '' : t.state, items.map(x => x.title).join('／'));
+      notifyTask_(ctx, t.assignees.concat(t.wants).map(m => ctx.email[m]).concat([t.createdBy]), TASK_SPLIT, t,
+        again ? `「${shortTitle_(t.title)}」に、分けたタスクが${items.length}個足されました` : `「${shortTitle_(t.title)}」が${items.length}個のタスクに分かれました`);
+    }
+    if (doneNote !== t.doneNote) logTask_(ctx, t.id, '終わった分を変更', t.doneNote, doneNote);
+    t.doneNote = doneNote;
+    if (!again) {
+      t.state = TASK_SPLIT;
+      t.doneAt = now; // 分けた日（バーンアップで、この日からは「かけた時間」だけを元のタスクの量にする）
+      t.doneBy = ctx.me.name || ctx.me.email;
+    }
+    t.updated = now;
+    writeTask_(sh, t);
+    return { tasks: getTasks_(ctx) };
+  });
+}
+
+function unsplitTask(id) {
+  gate_(); // 使ってよい人かを確かめる
+  const ctx = taskContext_();
+  return taskLock_(() => {
+    const t = findTask_(id);
+    if (t.state !== TASK_SPLIT) return { tasks: getTasks_(ctx) };
+    if (!canWorkTask_(ctx, t)) throw new Error('元に戻せるのは、担当・作った人・リーダー・先生です。');
+    const kids = readTasks_().filter(c => c.parent === t.id);
+    const timed = new Set(readTaskTimes_().map(r => r.taskId));
+    const used = kids.find(c => c.state !== '未着手' || timed.has(c.id));
+    if (used) throw new Error(`「${shortTitle_(used.title)}」をもう始めているので、元に戻せません。`);
+    if (kids.some(c => !canManageTask_(ctx, c))) throw new Error('元に戻せるのは、分けた人・リーダー・先生だけです。');
+    const sh = SpreadsheetApp.getActive().getSheetByName(SHEET.TASK);
+    kids.forEach(c => { logTask_(ctx, c.id, '削除', c.title, ''); sh.getRange(c.row, 12).setValue('削除'); });
+    const log = readTaskHistory_().filter(h => h.taskId === t.id && h.action === TASK_SPLIT).pop();
+    t.state = log && log.before === '未着手' ? '未着手' : '進行中';
+    t.doneAt = 0;
+    t.doneBy = '';
+    t.updated = Date.now();
+    logTask_(ctx, t.id, '分けるのをやめた', '', '');
+    writeTask_(sh, t); // 表のキャッシュもここで捨てる
+    return { tasks: getTasks_(ctx) };
+  });
 }
 
 function readTaskTimes_() {
@@ -3675,6 +3781,7 @@ function setTaskRemaining(id, hours) {
   if (!Number.isFinite(h) || h < 0 || h > 100) throw new Error('残り時間は 0〜100 の数で入れてください。');
   return taskLock_(() => {
     const t = findTask_(id);
+    notSplit_(t);
     if (!canWorkTask_(ctx, t)) throw new Error('このタスクは、担当・作った人・リーダー・先生が変えられます。');
     if (t.remain === h) return { tasks: getTasks_(ctx) };
     logTask_(ctx, t.id, '残り時間を変更', t.remain === '' ? '' : t.remain + '時間', h + '時間');
@@ -4212,7 +4319,7 @@ function teacherAppSettings_() {
 }
 
   if (!__loadState()) __seed();
-  const __api = { retireList: retireList, previewRetire: previewRetire, retireMembers: retireMembers, getBootstrap: getBootstrap, loginSettings: loginSettings, saveLoginUrl: saveLoginUrl, loginSecret: loginSecret, saveAppSettings: saveAppSettings, saveField: saveField, saveDayPlan: saveDayPlan, addComment: addComment, markReadMany: markReadMany, editComment: editComment, deleteComment: deleteComment, saveMemberThemes: saveMemberThemes, getHistory: getHistory, recheckSafety: recheckSafety, saveTheme: saveTheme, hideMilestone: hideMilestone, setMilestoneState: setMilestoneState, saveMilestone: saveMilestone, deleteMilestone: deleteMilestone, getTimeline: getTimeline, setTaskRemaining: setTaskRemaining, addTaskTime: addTaskTime, setTaskState: setTaskState, setTaskStuck: setTaskStuck, respondTask: respondTask, wantTask: wantTask, saveScheduleTeams: saveScheduleTeams, saveScheduleOrder: saveScheduleOrder, saveScheduleWidths: saveScheduleWidths, saveTeamPlan: saveTeamPlan, saveAnnualDay: saveAnnualDay, previewScheduleImport: previewScheduleImport, importSchedule: importSchedule, saveAvail: saveAvail, aiJournal: aiJournal, addTaskDrafts: addTaskDrafts, saveTask: saveTask, deleteTask: deleteTask, getTaskHistory: getTaskHistory, markTaskNotifsRead: markTaskNotifsRead, api: api }; // 画面は api(関数名, トークン, 引数) を通して呼ぶ
+  const __api = { retireList: retireList, previewRetire: previewRetire, retireMembers: retireMembers, getBootstrap: getBootstrap, loginSettings: loginSettings, saveLoginUrl: saveLoginUrl, loginSecret: loginSecret, saveAppSettings: saveAppSettings, saveField: saveField, saveDayPlan: saveDayPlan, addComment: addComment, markReadMany: markReadMany, editComment: editComment, deleteComment: deleteComment, saveMemberThemes: saveMemberThemes, getHistory: getHistory, recheckSafety: recheckSafety, saveTheme: saveTheme, hideMilestone: hideMilestone, setMilestoneState: setMilestoneState, saveMilestone: saveMilestone, deleteMilestone: deleteMilestone, getTimeline: getTimeline, setTaskRemaining: setTaskRemaining, addTaskTime: addTaskTime, setTaskState: setTaskState, setTaskStuck: setTaskStuck, respondTask: respondTask, wantTask: wantTask, saveScheduleTeams: saveScheduleTeams, saveScheduleOrder: saveScheduleOrder, saveScheduleWidths: saveScheduleWidths, saveTeamPlan: saveTeamPlan, saveAnnualDay: saveAnnualDay, previewScheduleImport: previewScheduleImport, importSchedule: importSchedule, saveAvail: saveAvail, aiJournal: aiJournal, addTaskDrafts: addTaskDrafts, saveTask: saveTask, splitTask: splitTask, unsplitTask: unsplitTask, deleteTask: deleteTask, getTaskHistory: getTaskHistory, markTaskNotifsRead: markTaskNotifsRead, api: api }; // 画面は api(関数名, トークン, 引数) を通して呼ぶ
 
   // google.script.run の代わり（本物と同じく、やり取りするデータはコピーして渡す）
   const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
@@ -4817,6 +4924,34 @@ function teacherAppSettings_() {
     body.print-sched .sch-mv, body.print-sched .sch-grip, body.print-sched .sch-rz, body.print-sched .sch-tip { display: none !important; }
     body.print-sched .sch-table thead th, body.print-sched .sch-table td.sch-d { position: static; }
   }
+  .sp-dialog { width: min(980px, calc(100vw - 32px)); }
+  .sp-cols { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; align-items: start; margin-top: 8px; }
+  .sp-orig { position: sticky; top: 0; z-index: 1; background: #fffaf0; border: 1px solid #f0c36d; border-radius: 8px; padding: 10px 12px; font-size: 13px; display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+  .sp-orig .sp-t { font-size: 16px; font-weight: 700; }
+  .sp-orig .sp-cond { font-size: 14px; background: #fff; border-radius: 6px; padding: 6px 8px; }
+  .sp-main { min-width: 0; }
+  .sp-rows { display: grid; gap: 6px; margin: 6px 0; grid-template-columns: minmax(0, 1fr); }
+  .sp-row { display: grid; grid-template-columns: minmax(0, 1fr) 32px; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .sp-row .sp-title { width: 100%; box-sizing: border-box; margin: 0; }
+  .sp-time { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 13px; }
+  .sp-time input { width: 4.5em; box-sizing: border-box; margin: 0; }
+  .sp-who { grid-column: 1 / -1; font-size: 13px; min-width: 0; }
+  .sp-who summary { cursor: pointer; color: var(--accent); overflow-wrap: anywhere; padding: 2px 0; }
+  .sp-wholist { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 8px; max-height: 11em; overflow-y: auto; margin-top: 4px; }
+  .sp-wholist label { display: flex; align-items: center; gap: 6px; padding: 4px; cursor: pointer; }
+  .sp-row .sp-x { min-height: 32px; padding: 0; }
+  .sp-sum { font-size: 13px; margin: 6px 0; }
+  .sp-surecond { display: block; margin-top: 2px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+  .sp-sure { display: flex; gap: 8px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 14px; cursor: pointer; }
+  .sp-kids { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); font-size: 13px; }
+  .sp-kids li { border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; overflow-wrap: anywhere; }
+  .sp-kids li.done { background: #f1faf5; }
+  button.sp-from { border: 0; background: none; padding: 0; min-height: 0; font-size: 12px; color: #6b4ea0; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: #ddd3ff; overflow-wrap: anywhere; }
+  #tkParent { border: 1px solid #f0c36d; background: #fffaf0; border-radius: 8px; padding: 6px 10px; font-size: 13px; margin: 4px 0; overflow-wrap: anywhere; }
+  @media (max-width: 720px) {
+    .sp-cols { grid-template-columns: minmax(0, 1fr); }
+    .sp-orig { max-height: 32vh; overflow-y: auto; top: -18px; }
+  }
   .tk-more { font-size: 13px; justify-self: start; padding: 2px 4px; }
   .notif.read { opacity: .65; }
   .notif-h { font-size: 14px; margin: 10px 0 0; }
@@ -5110,6 +5245,7 @@ function teacherAppSettings_() {
   <dialog id="tkDialog" aria-labelledby="tkTitleH">
     <form id="tkForm">
       <h2 id="tkTitleH">タスクを足す</h2>
+      <div id="tkParent" hidden></div>
       <label class="field">内容<input type="text" id="tkFTitle" maxlength="80" placeholder="例：カーブで速さを落とす処理を作る"></label>
       <label class="field">完了の条件（何ができたら終わりか・1行。空でもよい）<input type="text" id="tkFCond" maxlength="120" placeholder="例：S字カーブを3回続けて外れずに走る"></label>
       <div class="tm-grid tk-grid">
@@ -5131,9 +5267,38 @@ function teacherAppSettings_() {
       <div class="dialog-actions">
         <button type="button" class="ghost danger-text" id="tkDelete" hidden>削除</button>
         <button type="button" class="ghost" id="tkHistBtn" hidden>履歴</button>
+        <button type="button" class="ghost" id="tkSplit" hidden title="元のタスクを見ながら、細かいタスクに分けます">✂ 分ける</button>
         <span class="spacer"></span>
         <button type="button" class="ghost" id="tkCancel">保存せずに閉じる</button>
         <button type="submit" class="primary" id="tkSave">足す</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- タスクを分ける：元のタスクは、書いている間ずっと見えるところに置く -->
+  <dialog id="spDialog" class="sp-dialog" aria-labelledby="spTitleH">
+    <form id="spForm">
+      <h2 id="spTitleH">✂ タスクを分ける</h2>
+      <div class="sp-cols">
+        <section id="spOrig" class="sp-orig" aria-label="元のタスク"></section>
+        <div class="sp-main">
+          <div id="spKids"></div>
+          <div id="spEdit">
+            <label class="field"><b>① もう終わった分</b>（なければ空のまま）<input type="text" id="spDone" maxlength="120" placeholder="例：直線からカーブに入るところは、できた"></label>
+            <p class="hint" id="spDoneHint"></p>
+            <div class="field"><b id="spTodoH">② これからやる分</b>（1つずつ）<div id="spRows" class="sp-rows"></div>
+              <button type="button" class="linkbtn" id="spAdd">＋ 行を足す</button></div>
+            <p id="spSum" class="sp-sum" aria-live="polite"></p>
+            <label class="sp-sure"><input type="checkbox" id="spSure"><span id="spSureText"></span></label>
+          </div>
+        </div>
+      </div>
+      <p class="field-err" id="spErr"></p>
+      <div class="dialog-actions">
+        <button type="button" class="ghost danger-text" id="spUndo" hidden>分けるのをやめて元に戻す</button>
+        <span class="spacer"></span>
+        <button type="button" class="ghost" id="spCancel">保存せずに閉じる</button>
+        <button type="submit" class="primary" id="spSave">分ける</button>
       </div>
     </form>
   </dialog>
@@ -5233,6 +5398,24 @@ function teacherAppSettings_() {
   'use strict';
 
   const CHANGELOG = [
+    {
+      "v": "1.9.4",
+      "date": "2026-12-28",
+      "items": [
+        {
+          "text": "タスクを細かく分けられるようにしました。タスクを開いて「✂ 分ける」を押すと、元のタスクの内容と完了の条件を見ながら、「もう終わった分」と「これからやる分」を書けます。時間は「1人あたり × 人数」で入れ、担当は2人以上選べます"
+        },
+        {
+          "text": "分けたタスクには「✂ 元：…」が出ます。押すと、元のタスクと分けたタスクの一覧を見返せて、足りない分をあとから足せます"
+        },
+        {
+          "text": "「もう終わった分」は、かんばんの「完了」の列に出ます。元のタスクにかけた時間は消えず、バーンアップの「終わった量」に入ります"
+        },
+        {
+          "text": "予定タブの「班の予定表」は、はじめから「1年間を続けて」で開くようにしました（今日の行が見えるところまで進みます）。印刷するときは「月ごと」に切り替えてください"
+        }
+      ]
+    },
     {
       "v": "1.9.3",
       "date": "2026-12-20",
@@ -7627,7 +7810,7 @@ function teacherAppSettings_() {
   const WIP_LIMIT = 2; // 同時に進めるのは1人2つまで（目安）
   const DONE_SHOW = 3; // 班ごとの完了の列に、ふだん出す件数
   const TASK_MODES = [['theme', '班ごと'], ['mine', '私の担当'], ['assigned', '私が割り振ったもの'], ['open', '担当者募集中'], ['load', '負荷の一覧']];
-  const TK_KIND_ICON = { '依頼': '🙋', 'むずかしい': '↩', '外れた': '➖', '完了': '✅', '困っている': '🆘', 'やってみたい': '✋', '担当になった': '🎉' };
+  const TK_KIND_ICON = { '依頼': '🙋', 'むずかしい': '↩', '外れた': '➖', '完了': '✅', '困っている': '🆘', 'やってみたい': '✋', '担当になった': '🎉', '分けた': '✂' };
 
   function taskName(id) {
     return memberName(id);
@@ -7828,7 +8011,7 @@ function teacherAppSettings_() {
     const date = S.dateKey;
     if (!date || date > S.boot.today) return null; // これからの日には入れない
     const list = (S.boot.tasks || []).filter(t => t.assignees.includes(mid) &&
-      (isLive(t) || (t.state === '完了' && t.doneAt === date) || ((t.mySpent || {})[date] > 0)));
+      (isLive(t) || ((t.state === '完了' || t.state === '分けた') && t.doneAt === date) || ((t.mySpent || {})[date] > 0)));
     if (!list.length) return null;
     const ta = document.querySelector(`#dayBody .row[data-mid="${CSS.escape(mid)}"][data-slot=""] textarea[data-f="done"]`);
     const doneText = ta ? ta.value.trim() : ((entryOf(mid) || {}).done || '').trim();
@@ -7848,7 +8031,7 @@ function teacherAppSettings_() {
           .then(v => { if (v != null) set(v); });
       };
       return el('div', { class: 'tt-row' + (t._saving ? ' saving' : '') },
-        el('span', { class: 'tt-title', title: t.title }, t.title, t.state === '完了' ? el('span', { class: 'hint' }, '（完了）') : null),
+        el('span', { class: 'tt-title', title: t.title }, t.title, t.state === '完了' || t.state === '分けた' ? el('span', { class: 'hint' }, `（${t.state}）`) : null),
         el('span', { class: 'tt-btns', role: 'group', 'aria-label': t.title + 'にかけた時間' },
           ...TT_STEPS.map(v => el('button', { type: 'button', class: 'tt-b' + (cur === v ? ' on' : ''), 'aria-pressed': String(cur === v), onclick: () => set(v) }, v ? hrs(v) : '0')),
           el('button', { type: 'button', class: 'tt-b' + (cur > 2 ? ' on' : ''), title: '2時間より多いとき', onclick: more }, cur > 2 ? `${hrs(cur)}` : 'もっと'),
@@ -7923,12 +8106,26 @@ function teacherAppSettings_() {
     return box.childNodes.length ? box : null;
   }
 
+  function hasDonePart(t) { return t.state === '分けた' && !!(t.doneNote || Number(t.spent) > 0); }
+
+  function donePartCard(t, withTheme) {
+    return el('div', { class: 'tk-card done part', onclick: () => openSplitDialog(t), title: '押すと、元のタスクと分けたタスクを見られます' },
+      el('div', { class: 'tk-top' }, priTag(t.priority), el('span', { class: 'tk-title' }, t.doneNote || '分ける前に終わった分')),
+      el('div', { class: 'sp-from' }, `✂ 元：${t.title}（${kidsCount(t.id)}）`),
+      withTheme ? el('div', { class: 'tk-meta' }, taskThemeTag(t.themeId)) : null,
+      el('div', { class: 'tk-meta' }, taskWho(t)),
+      el('div', { class: 'tk-meta' }, el('span', { class: 'hint' }, `${t.doneAt ? t.doneAt.slice(5).replace('-', '/') + ' ' : ''}分ける前に終わった分`),
+        Number(t.spent) > 0 ? el('span', { class: 'hint' }, `かけた時間 ${hrs(t.spent)}h`) : null, taskMs(t)));
+  }
+
   function taskCard(t, withTheme) {
+    if (hasDonePart(t)) return donePartCard(t, withTheme);
     return el('div', { class: 'tk-card' + (t.assignees.length ? '' : ' open') + (t.state === '完了' ? ' done' : '') +
-        (t.state === '中止' ? ' stop' : '') + (t.stuck ? ' stuck' : ''),
+        (t.state === '中止' || t.state === '分けた' ? ' stop' : '') + (t.stuck ? ' stuck' : ''),
       onclick: () => openTaskDialog(t), title: '押すと詳しく見られます' },
       el('div', { class: 'tk-top' }, priTag(t.priority), el('span', { class: 'tk-title' }, t.title),
         t.ai ? el('span', { class: 'tk-tag ai', title: 'AI の案から足したタスク' }, '🤖') : null),
+      taskFrom(t),
       withTheme ? el('div', { class: 'tk-meta' }, taskThemeTag(t.themeId)) : null,
       el('div', { class: 'tk-meta' }, taskWho(t)),
       t.stuck ? el('div', { class: 'tk-stuck' }, '🆘 ' + t.stuck) : null,
@@ -7936,8 +8133,9 @@ function teacherAppSettings_() {
         t.state === '完了' ? el('span', { class: 'hint' }, `${t.doneAt ? t.doneAt.slice(5).replace('-', '/') + ' ' : ''}完了${t.doneBy ? '（' + t.doneBy + '）' : ''}`) : taskDue(t),
         taskForecast(t),
         t.state === '中止' ? el('span', { class: 'tag' }, '中止') : null,
+        t.state === '分けた' ? el('span', { class: 'tag' }, `✂ 分けた（${kidsCount(t.id)}）`) : null,
         taskNumbers(t), taskMs(t)),
-      t.state === '完了' || t.state === '中止' ? null : taskButtons(t, false));
+      isLive(t) ? taskButtons(t, false) : null);
   }
 
   function initTaskView() {
@@ -7956,6 +8154,7 @@ function teacherAppSettings_() {
     $('tkCancel').addEventListener('click', () => $('tkDialog').close());
     $('tkDelete').addEventListener('click', deleteTaskFromDialog);
     $('tkHistBtn').addEventListener('click', loadTaskHistory);
+    initSplitDialog();
     $('tkFTheme').addEventListener('change', () => { fillTaskMs($('tkFMs').value); renderWhoChecks(); });
     $('tkForm').addEventListener('submit', e => { e.preventDefault(); saveTaskFromDialog(); });
     $('planModes').querySelectorAll('button').forEach(b => b.addEventListener('click', () => { S.sch.view = b.dataset.v; renderPlanView(); }));
@@ -7992,9 +8191,9 @@ function teacherAppSettings_() {
   }
 
   function taskVisible(t) {
-    if (t.state !== '完了' && t.state !== '中止') return true;
+    if (isLive(t)) return true;
     if ($('tkShowDone').checked) return true;
-    return t.state === '完了' && (!t.doneAt || daysUntil(t.doneAt, S.boot.today) <= 14);
+    return (t.state === '完了' || hasDonePart(t)) && (!t.doneAt || daysUntil(t.doneAt, S.boot.today) <= 14);
   }
 
   function renderTasks() {
@@ -8018,10 +8217,10 @@ function teacherAppSettings_() {
       const pick = {
         mine: t => t.assignees.includes(me.memberId) || t.pending.includes(me.memberId),
         assigned: t => t.assignedByMe || t.createdByMe,
-        open: t => !t.assignees.length && t.state !== '完了' && t.state !== '中止',
+        open: t => !t.assignees.length && isLive(t),
       }[S.taskMode];
       const list = tasks.filter(t => pick(t) && inTheme(t) && taskVisible(t))
-        .sort((a, b) => ((a.state === '完了' || a.state === '中止') - (b.state === '完了' || b.state === '中止')) || byDue(a, b));
+        .sort((a, b) => (isLive(b) - isLive(a)) || byDue(a, b));
       const empty = { mine: 'あなたが担当しているタスクはありません', assigned: 'あなたが作った・割り振ったタスクはありません', open: '担当者募集中のタスクはありません' }[S.taskMode];
       $('tkBody').replaceChildren(list.length ? el('div', { class: 'tk-list' }, ...list.map(t => taskCard(t, true)))
         : el('div', { class: 'empty-box' }, empty));
@@ -8043,7 +8242,7 @@ function teacherAppSettings_() {
         el('div', { class: 'group-head' },
           el('h2', {}, th ? th.name : '部全体'),
           lead.length ? el('span', { class: 'hint' }, 'リーダー：' + lead.map((id, i) => `${taskName(id)}（${i ? '副' : '正'}）`).join('・')) : null,
-          el('span', { class: 'count' }, `${list.filter(t => t.state !== '完了' && t.state !== '中止').length}件`),
+          el('span', { class: 'count' }, `${list.filter(isLive).length}件`),
           list.length ? el('button', { type: 'button', class: 'ghost sm bu-toggle' + (S.tkChart.has(gid) ? ' on' : ''), 'aria-expanded': String(S.tkChart.has(gid)),
             onclick: () => { if (S.tkChart.has(gid)) S.tkChart.delete(gid); else S.tkChart.add(gid); renderTasks(); } },
             S.tkChart.has(gid) ? '📈 グラフを閉じる' : '📈 バーンアップ') : null,
@@ -8057,7 +8256,7 @@ function teacherAppSettings_() {
         list.length ? el('div', { class: 'tk-board' }, ...TASK_LANES.map(([st, label]) => {
           const done = st === '完了';
 
-          const lane = list.filter(t => done ? (t.state === '完了' || t.state === '中止') : t.state === st)
+          const lane = list.filter(t => done ? !isLive(t) : t.state === st)
             .sort(done ? (a, b) => (b.doneMs || 0) - (a.doneMs || 0) : byDue);
           const open = S.tkOpenDone.has(gid);
           const shown = done && !open ? lane.slice(0, DONE_SHOW) : lane;
@@ -8108,8 +8307,10 @@ function teacherAppSettings_() {
 
     const size = t => (t.est !== '' && Number(t.est) > 0 ? Number(t.est) : 1);
     const made = t => t.createdKey || today;
-    const scopeAt = d => tasks.filter(t => made(t) <= d).reduce((a, t) => a + size(t), 0);
-    const doneAt = d => tasks.filter(t => t.state === '完了' && (t.doneAt || today) <= d).reduce((a, t) => a + size(t), 0);
+    const splitBy = (t, d) => t.state === '分けた' && (t.doneAt || today) <= d;
+    const sizeAt = (t, d) => (splitBy(t, d) ? Number(t.spent) || 0 : size(t));
+    const scopeAt = d => tasks.filter(t => made(t) <= d).reduce((a, t) => a + sizeAt(t, d), 0);
+    const doneAt = d => tasks.filter(t => (t.state === '完了' && (t.doneAt || today) <= d) || splitBy(t, d)).reduce((a, t) => a + sizeAt(t, d), 0);
     let start = tasks.map(made).sort()[0];
     if (daysUntil(start, today) < 7) start = addDaysKey(today, -7);
     const scopeNow = scopeAt(today);
@@ -8192,6 +8393,7 @@ function teacherAppSettings_() {
         t.state === '進行中' ? el('span', { class: 'tk-state' }, '進行中') : null),
       el('div', { class: 'tk-meta' }, taskThemeTag(t.themeId), taskWho(t, true),
         t.cond ? el('span', { class: 'hint' }, '完了の条件：' + t.cond) : null),
+      taskFrom(t),
       t.stuck ? el('div', { class: 'tk-stuck' }, '🆘 ' + t.stuck) : null,
       el('div', { class: 'tk-meta' }, taskDue(t) || el('span', { class: 'hint' }, '期限なし'), taskForecast(t), taskNumbers(t), taskMs(t)),
       ...taskAlerts(t).filter(a => a.lv === 'high').map(a => el('div', { class: 'al-inline', title: a.ask }, '⚠ ' + a.text)),
@@ -8232,7 +8434,7 @@ function teacherAppSettings_() {
     S.boot.themes.forEach(t => { if (!order.includes(t.id)) order.push(t.id); }); // 新しい班は後ろに
     if (!savedOrder.length) order = slotFill(order, teams.filter(id => S.themeById.has(id)));
     S.sch = {
-      view: 'grid', mode: 'month', month: S.boot.today.slice(0, 7), activeOnly: false, scrolled: false,
+      view: 'grid', mode: 'year', month: S.boot.today.slice(0, 7), activeOnly: false, scrolled: false,
       order,
       teams: order.filter(id => teams.includes(id)),
       widths: Object.assign({}, S.boot.scheduleWidths || {}),
@@ -9111,7 +9313,7 @@ function teacherAppSettings_() {
     if (ms && ms.memo) info.push(`- 締切・目標のメモ：${ms.memo.replace(/\s*\n\s*/g, ' ')}`);
 
     const recent = addDaysKey(today, -AI_JOURNAL_DAYS_C);
-    const tasks = (S.boot.tasks || []).filter(t => t.themeId === gid && t.state !== '中止' && (!ms || !t.msId || t.msId === ms.id) &&
+    const tasks = (S.boot.tasks || []).filter(t => t.themeId === gid && t.state !== '中止' && t.state !== '分けた' && (!ms || !t.msId || t.msId === ms.id) &&
       (t.state !== '完了' || !t.doneAt || t.doneAt >= recent)).sort(byDue);
     const lines = tasks.length ? tasks.map(t => '- ' + [
       t.title,
@@ -9336,6 +9538,7 @@ function teacherAppSettings_() {
 
     if (t) t = (S.boot.tasks || []).find(x => x.id === t.id) || t;
     if (t && t._saving && S.tkPend) { toast('保存しています。少し待ってから開いてください'); return; }
+    if (t && t.state === '分けた') { openSplitDialog(t); return; } // 元のタスクは、分けた中身と一緒に見る
     S.tkEditing = t;
     const work = !t || t.canWork;
     $('tkTitleH').textContent = t ? 'タスク' : 'タスクを足す';
@@ -9365,6 +9568,11 @@ function teacherAppSettings_() {
     Array.from($('tkFState').options).forEach(o => { o.disabled = o.value === '中止' && !(t && t.canManage); });
     $('tkHistory').replaceChildren(t ? el('p', { class: 'hint' }, `${t.created ? t.created + ' ' : ''}${t.createdByName ? t.createdByName + 'さんが' : ''}作成`) : '');
     $('tkHistBtn').hidden = !t;
+    $('tkSplit').hidden = !(t && t.canWork && isLive(t));
+    const par = t && taskParent(t);
+    $('tkParent').hidden = !par;
+    $('tkParent').replaceChildren(...(par ? [el('button', { type: 'button', class: 'sp-from', onclick: () => { $('tkDialog').close(); openSplitDialog(par); } }, `✂ 元のタスク：${par.title}`),
+      par.cond ? el('div', {}, '元の完了の条件：' + par.cond) : ''] : []));
     $('tkDelete').hidden = !(t && t.canManage);
     $('tkSave').textContent = t ? '保存' : '足す';
     $('tkSave').hidden = !!t && !t.canWork && !t.canAssign;
@@ -9424,6 +9632,210 @@ function teacherAppSettings_() {
     });
   }
 
+  function taskParent(t) {
+    return t.parent ? (S.boot.tasks || []).find(x => x.id === t.parent) || null : null;
+  }
+  function taskKids(id) {
+    return (S.boot.tasks || []).filter(x => x.parent === id);
+  }
+
+  function kidFinished(k) {
+    if (k.state !== '分けた') return k.state === '完了';
+    const sub = taskKids(k.id).filter(x => x.state !== '中止');
+    return sub.length > 0 && sub.every(kidFinished);
+  }
+  function kidsCount(id) {
+    const ks = taskKids(id).filter(k => k.state !== '中止');
+    return `${ks.filter(kidFinished).length}/${ks.length} 完了`;
+  }
+
+  function taskFrom(t) {
+    const p = taskParent(t);
+    return p ? el('button', { type: 'button', class: 'sp-from', title: '元のタスクと、分けたタスクの一覧を見ます',
+      onclick: ev => { ev.stopPropagation(); openSplitDialog(p); } }, `✂ 元：${short(p.title, 24)}（${kidsCount(p.id)}）`) : null;
+  }
+
+  function initSplitDialog() {
+    $('tkSplit').addEventListener('click', async () => {
+      const t = S.tkEditing;
+      const changed = $('tkFTitle').value.trim() !== t.title || $('tkFCond').value.trim() !== t.cond || $('tkFDue').value !== t.due ||
+        String($('tkFEst').value) !== String(t.est) || $('tkFMs').value !== (t.msId || '') || $('tkFState').value !== t.state ||
+        Array.from($('tkFWho').querySelectorAll('input:checked')).map(i => i.value).sort().join() !== t.assignees.slice().sort().join();
+      if (changed && !(await uiConfirm('この画面で直したところは、まだ保存していません。保存せずに「分ける」に進みますか？', '進む'))) return;
+      $('tkDialog').close();
+      openSplitDialog(t);
+    });
+    $('spAdd').addEventListener('click', () => addSplitRow().focus());
+    $('spDone').addEventListener('input', updateSplitSum);
+    $('spDone').addEventListener('keydown', ev => {
+      if (ev.key !== 'Enter' || ev.isComposing) return;
+      ev.preventDefault();
+      const f = $('spRows').querySelector('input');
+      if (f) f.focus();
+    });
+    $('spCancel').addEventListener('click', closeSplit);
+    $('spDialog').addEventListener('cancel', ev => { ev.preventDefault(); closeSplit(); });
+    $('spForm').addEventListener('submit', ev => { ev.preventDefault(); saveSplit(); });
+    $('spUndo').addEventListener('click', undoSplit);
+  }
+
+  function splitItems() {
+    return Array.from($('spRows').children).map(r => {
+      const per = r.querySelector('.sp-per').value;
+      const n = Math.max(1, Math.round(Number(r.querySelector('.sp-people').value) || 1));
+      return { title: r.querySelector('.sp-title').value.trim(), est: per === '' ? '' : Math.round(Number(per) * n * 2) / 2,
+        who: Array.from(r.querySelectorAll('.sp-who input:checked')).map(i => i.value) };
+    });
+  }
+
+  async function closeSplit() {
+    const t = S.spTask;
+    const wrote = !$('spEdit').hidden && (splitItems().some(x => x.title) || $('spDone').value.trim() !== (t.doneNote || ''));
+    if (wrote && !(await uiConfirm('書いた内容は消えます。閉じますか？', '閉じる', true))) return;
+    $('spDialog').close();
+  }
+
+  function addSplitRow() {
+    const t = S.spTask;
+    const me = S.boot.me;
+    const orig = t.assignees.filter(id => S.memberById.has(id));
+    const can = canAssignIn(t.themeId);
+    const inTheme = id => (S.boot.memberThemes[id] || []).includes(t.themeId);
+
+    const rank = id => (orig.includes(id) ? 0 : inTheme(id) ? 1 : 2);
+    const people = S.boot.members.map(m => m.id).filter(id => can || orig.includes(id) || id === me.memberId).sort((x, y) => rank(x) - rank(y));
+    const title = el('input', { type: 'text', class: 'sp-title', maxLength: 80, placeholder: 'やること', 'aria-label': 'やること' });
+    title.addEventListener('input', updateSplitSum);
+    title.addEventListener('keydown', ev => {
+      if (ev.key !== 'Enter' || ev.isComposing) return;
+      ev.preventDefault(); // Enter では保存せず、次の行へ
+      const nx = row.nextElementSibling;
+      (nx ? nx.querySelector('.sp-title') : addSplitRow()).focus();
+    });
+    const per = el('input', { type: 'number', class: 'sp-per', min: 0, max: 100, step: 0.5, placeholder: '—', 'aria-label': '1人あたりの見込み時間' });
+    const num = el('input', { type: 'number', class: 'sp-people', min: 1, max: 20, step: 1, value: String(Math.max(1, orig.length)), 'aria-label': '何人でするか' });
+    const total = el('b', { class: 'sp-total' }, '—');
+    const whoSum = el('summary', {});
+    let touched = false; // 人数を自分で直したら、担当を選んでも変えない
+    const sync = () => {
+      const ids = Array.from(row.querySelectorAll('.sp-who input:checked')).map(i => i.value);
+      if (!touched && ids.length) num.value = String(ids.length);
+      whoSum.textContent = ids.length ? `担当：${ids.map(taskName).join('・')}` : '担当者募集中';
+      const n = Math.max(1, Math.round(Number(num.value) || 1));
+      total.textContent = per.value === '' ? '—' : `${hrs(Math.round(Number(per.value) * n * 2) / 2)}h`;
+      updateSplitSum();
+    };
+    per.addEventListener('input', () => sync());
+    num.addEventListener('input', () => { touched = true; sync(); });
+    const who = el('details', { class: 'sp-who' }, whoSum,
+      el('div', { class: 'sp-wholist' }, ...people.map(id => el('label', {}, el('input', { type: 'checkbox', value: id, checked: orig.includes(id), onchange: () => sync() }),
+        taskName(id), t.wants.includes(id) ? el('span', { class: 'tk-tag want' }, '🙋やってみたい') : null))));
+    const row = el('div', { class: 'sp-row' }, title,
+      el('button', { type: 'button', class: 'ghost sp-x', title: 'この行を消す', 'aria-label': 'この行を消す', onclick: () => { row.remove(); updateSplitSum(); } }, '×'),
+      el('div', { class: 'sp-time' }, '1人あたり', per, '時間 ×', num, '人 ＝ のべ ', total), who);
+    $('spRows').append(row);
+    sync();
+    return title;
+  }
+
+  function updateSplitSum() {
+    const t = S.spTask;
+    const items = splitItems().filter(x => x.title);
+    const sum = items.reduce((a, x) => a + (Number(x.est) || 0), 0);
+    const blank = items.filter(x => x.est === '').length; // 合計も元の残りも、全員分を足した「のべ」
+    const again = t.state === '分けた';
+    if (!items.length) { $('spSum').textContent = ''; return; }
+    if (again) { $('spSum').textContent = `足す分の合計 のべ${hrs(sum)}h`; return; }
+    const left = t.remain === '' ? null : Number(t.remain);
+    const diff = left == null ? 0 : sum - left;
+    $('spSum').replaceChildren(el('b', {}, `分けた合計 のべ${hrs(sum)}h`), left == null ? '（元の残りは、まだ見積もっていません）' : ` ／ 元の残り のべ${hrs(left)}h`,
+      blank ? el('span', { class: 'hint' }, `　時間が空の行が${blank}つあります`)
+        : diff < 0 ? el('span', { class: 'ld-warn' }, `　⚠ ${hrs(-diff)}h 少ないです。抜けているものはありませんか？`)
+        : diff > 0 ? el('span', { class: 'hint' }, `　${hrs(diff)}h 多いです。分けてみて見つかった分なら、このままで大丈夫です`) : '');
+  }
+
+  function openSplitDialog(t) {
+    t = (S.boot.tasks || []).find(x => x.id === t.id) || t;
+    if (t._saving && S.tkPend) { toast('保存しています。少し待ってから開いてください'); return; }
+    S.spTask = t;
+    const again = t.state === '分けた';
+    const kids = taskKids(t.id);
+    const can = t.canWork && (again || isLive(t));
+    $('spTitleH').textContent = again ? '✂ 分けたタスク' : '✂ タスクを分ける';
+    $('spOrig').replaceChildren(el('span', { class: 'hint' }, '元のタスク'), el('div', { class: 'sp-t' }, t.title),
+      el('div', { class: 'sp-cond' }, el('span', { class: 'hint' }, '完了の条件'), el('br'), t.cond || '（書いてありません）'),
+      el('div', { class: 'tk-meta' }, priTag(t.priority), taskThemeTag(t.themeId), taskDue(t) || el('span', {}, '期限なし'), taskMs(t) || ''),
+      el('div', {}, `のべ時間：見込み ${t.est === '' ? '—' : hrs(t.est) + 'h'}・かけた時間 ${hrs(t.spent || 0)}h${!again && t.remain !== '' ? `・残り ${hrs(t.remain)}h` : ''}`),
+      el('div', {}, taskWho(t)),
+      t.stuck ? el('div', { class: 'tk-stuck' }, '🆘 ' + t.stuck) : '',
+      taskParent(t) ? taskFrom(t) : '');
+    $('spKids').replaceChildren(...(again ? [el('b', {}, `分けたタスク（${kidsCount(t.id)}）`),
+      el('ul', { class: 'sp-kids' },
+        t.doneNote || t.spent ? el('li', { class: 'done' }, `✓ 終わった分：${t.doneNote || '（書いてありません）'}　${hrs(t.spent || 0)}h`) : null,
+        ...kids.map(k => el('li', { class: kidFinished(k) ? 'done' : '' },
+          el('a', { class: 'tk-title', onclick: () => { closeSplit().then(() => { if (!$('spDialog').open) openTaskDialog(k); }); } }, k.title),
+          el('div', { class: 'tk-meta' }, el('span', {}, kidFinished(k) ? '✓ 完了' : k.state === '未着手' ? 'まだ' : k.state), taskWho(k), taskNumbers(k)))))] : []));
+    $('spEdit').hidden = !can;
+    $('spDone').value = t.doneNote || '';
+    $('spDoneHint').textContent = t.spent ? `これまでにかけた ${hrs(t.spent)}時間は、だれが・いつの記録のまま元のタスクに残り、「終わった量」に入ります。`
+      : 'かけた時間の記録は、まだありません。';
+    $('spTodoH').textContent = again ? '② 足りない分を足す' : '② これからやる分';
+    $('spRows').replaceChildren();
+    for (let i = 0; i < (again ? 1 : 3); i++) addSplitRow();
+    $('spSure').checked = false;
+    fillKids($('spSureText'), `抜けているものはない（${again ? '分けたタスク' : '①と②'}が全部終われば、元のタスクも終わり）`,
+      t.cond ? el('span', { class: 'sp-surecond' }, `完了の条件：${t.cond}`) : null);
+    $('spUndo').hidden = !(again && can && kids.every(k => k.state === '未着手' && !k.spent && k.canManage));
+    $('spSave').hidden = !can;
+    $('spSave').textContent = again ? '保存' : '分ける';
+    $('spCancel').textContent = can ? '保存せずに閉じる' : '閉じる';
+    $('spErr').textContent = '';
+    updateSplitSum();
+    $('spDialog').showModal();
+    $('spDialog').scrollTop = 0;
+  }
+
+  function sendSplit(t, call, msg, failBox) {
+    const cur = (S.boot.tasks || []).find(x => x.id === t.id);
+    if (cur) cur._saving = true;
+    $('spDialog').close();
+    S.tkPend = (S.tkPend || 0) + 1;
+    rerenderTasks();
+    bgRun(call()).then(res => {
+      S.tkPend--;
+      setTasks(res.tasks);
+      rerenderTasks();
+      toast(msg);
+    }).catch(err => {
+      S.tkPend--;
+      (S.boot.tasks || []).forEach(x => { if (x.id === t.id) x._saving = false; });
+      rerenderTasks();
+      bgFail(err, failBox ? $('spDialog') : null, 'spErr', 'タスク'); // 書いた内容は残っているので、そのまま開き直す
+    });
+  }
+
+  function saveSplit() {
+    const t = S.spTask;
+    const again = t.state === '分けた';
+    const rows = splitItems();
+    const items = rows.filter(x => x.title);
+    const doneNote = $('spDone').value.trim();
+    const err = rows.some(x => !x.title && x.est !== '') ? '時間だけ入っている行があります。やることを書くか、行を消してください'
+      : again && !items.length && doneNote === (t.doneNote || '') ? '足す分を書いてください'
+      : !again && !items.length ? '② これからやる分を書いてください（全部終わっているときは、分けずに「✓ 完了」を押してください）'
+      : !again && items.length < 2 && !doneNote ? '2つ以上に分けるか、① もう終わった分を書いてください'
+      : !$('spSure').checked ? '元のタスクと見比べて、抜けているものがなければ「抜けているものはない」に ✓ を付けてください' : '';
+    $('spErr').textContent = err;
+    if (err) return;
+    sendSplit(t, () => run('splitTask', t.id, { doneNote, items }), again ? '保存しました' : `${items.length}個のタスクに分けました`, true);
+  }
+
+  async function undoSplit() {
+    const t = S.spTask;
+    if (!(await uiConfirm(`分けたタスク${taskKids(t.id).length}個を消して、「${t.title}」に戻しますか？`, '元に戻す', true))) return;
+    sendSplit(t, () => run('unsplitTask', t.id), '元のタスクに戻しました', false);
+  }
+
   async function deleteTaskFromDialog() {
     const t = S.tkEditing;
     if (!t || !(await uiConfirm(`「${t.title}」を削除しますか？（履歴は残ります。終わらなかったときは「中止」にもできます）`, '削除する', true))) return;
@@ -9460,6 +9872,7 @@ function teacherAppSettings_() {
           : h.action === '引き受けた' ? '引き受けた'
           : h.action === 'むずかしい' ? 'むずかしい（担当から外れた）'
           : h.action === 'やってみたい' ? '🙋 やってみたい'
+          : h.action === '作成（✂ 分けた）' ? `「${h.before}」を分けて作成「${h.after}」`
           : h.before || h.after ? `${h.action}：${h.before || '（なし）'} → ${h.after || '（なし）'}` : h.action;
         return el('li', {}, el('span', { class: 'hint' }, h.at), ` ${h.name}　${what}`);
       };
