@@ -1,7 +1,16 @@
 {
-  "version": "1.0.4",
+  "version": "1.0.5",
   "url": "https://github.com/yoshifumi-tsubomoto/hakochat/blob/main/guide/05-koushin.md",
   "history": [
+    {
+      "version": "1.0.5",
+      "date": "2026-12-29",
+      "notes": [
+        "アプリのアイコンを付けました（開いた箱から、ふきだしが出てくる絵）。ブラウザのタブと、ショートカットやホーム画面から開くときに出ます。ハコ日誌とそろいの絵です",
+        "ファイルの印のクリップを、「添付」ボタンと同じ線画にそろえました",
+        "更新のしかた：コード.gs と index.html を貼り替えて、新しいバージョンでデプロイしてください（appsscript.json と権限は変わりません）"
+      ]
+    },
     {
       "version": "1.0.4",
       "date": "2026-12-26",

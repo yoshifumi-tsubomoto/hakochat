@@ -165,7 +165,7 @@ const BUILD_TARGET = 'dev';
 
 const PROD_DEFAULTS = { club: '', admin: '', ownerName: '' };
 
-const APP_VERSION = '1.0.4';
+const APP_VERSION = '1.0.5';
 
 const DEFAULT_APP_NAME = 'ハコチャット';
 
@@ -450,6 +450,8 @@ function withLock_(fn) {
   }
 }
 
+const APP_ICON_URL = 'https://yoshifumi-tsubomoto.github.io/hakochat/icon.png';
+
 function doGet(e) {
   const tpl = HtmlService.createTemplateFromFile('index');
   tpl.urlToken = (e && e.parameter && e.parameter.t) || '';
@@ -462,7 +464,9 @@ function doGet(e) {
 
     tpl.bootJson = JSON.stringify({ bootError: String((err && err.message) || err).slice(0, 200) }).replace(/</g, '\\u003c');
   }
-  return tpl.evaluate()
+  const out = tpl.evaluate();
+  try { out.setFaviconUrl(APP_ICON_URL); } catch (err) { /* アイコンを付けられなくても、画面は開く */ }
+  return out
     .setTitle(appName_())
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
@@ -2127,6 +2131,9 @@ function api_setMyNotify(token, asId, on) {
   .files { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
   .file { display: inline-flex; align-items: center; gap: 6px; background: var(--chip); border-radius: 6px; padding: 4px 10px; font-size: 13px; color: var(--side); text-decoration: none; max-width: 100%; }
   .file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* ファイル名の前の、線画のクリップ */
+  .file svg, .chip svg { flex: none; }
+  .ftable svg, .note svg { vertical-align: -3px; }
   .thumb { display: block; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #fff; }
   .thumb img { display: block; max-width: 220px; max-height: 160px; }
   .thumb img:not([src]) { width: 120px; height: 90px; background: var(--chip); }
@@ -2534,7 +2541,7 @@ function api_setMyNotify(token, asId, on) {
     if (/presentation|powerpoint/.test(mime)) return '📽️';
     if (/document|word|text/.test(mime)) return '📄';
     if (/^video\//.test(mime)) return '🎬';
-    return '📎';
+    return CLIP_SVG;
   }
 
   function renderFiles() {
@@ -3778,7 +3785,7 @@ function api_setMyNotify(token, asId, on) {
       return '<div class="thread result" onclick="openResult(\'' + r.channelId + '\', \'' + r.threadId + '\')"><div class="t-top"><span class="chtag"># ' + esc(ch ? ch.name : '') + '</span>' +
         '<span>' + esc(r.author) + '・' + shortTime(r.createdAt) + '</span></div><div class="post"><div class="body">' +
         (r.body ? '<div class="text">' + mark(r.body) + '</div>' : '') +
-        (r.files.length ? '<div class="note" style="margin:4px 0 0">📎 ' + r.files.map(mark).join('、') + '</div>' : '') + '</div></div></div>';
+        (r.files.length ? '<div class="note" style="margin:4px 0 0">' + CLIP_SVG + ' ' + r.files.map(mark).join('、') + '</div>' : '') + '</div></div></div>';
     }).join('');
     list.innerHTML = h;
   }

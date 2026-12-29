@@ -1,4 +1,4 @@
-// ハコチャット 配布用（2026/12/26 22:13:03 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
+// ハコチャット 配布用（2026/12/29 17:31:49 作成）。Copyright 坪本 吉史 / Apache License 2.0。直接編集せず、新しい版は貼り替えてください。
 
 
 const TZ = 'Asia/Tokyo';
@@ -7,7 +7,7 @@ const BUILD_TARGET = 'prod';
 
 const PROD_DEFAULTS = { club: '', admin: '', ownerName: '' };
 
-const APP_VERSION = '1.0.4';
+const APP_VERSION = '1.0.5';
 
 const DEFAULT_APP_NAME = 'ハコチャット';
 
@@ -286,6 +286,8 @@ function withLock_(fn) {
   }
 }
 
+const APP_ICON_URL = 'https://yoshifumi-tsubomoto.github.io/hakochat/icon.png';
+
 function doGet(e) {
   const tpl = HtmlService.createTemplateFromFile('index');
   tpl.urlToken = (e && e.parameter && e.parameter.t) || '';
@@ -297,7 +299,9 @@ function doGet(e) {
 
     tpl.bootJson = JSON.stringify({ bootError: String((err && err.message) || err).slice(0, 200) }).replace(/</g, '\\u003c');
   }
-  return tpl.evaluate()
+  const out = tpl.evaluate();
+  try { out.setFaviconUrl(APP_ICON_URL); } catch (err) { /* アイコンを付けられなくても、画面は開く */ }
+  return out
     .setTitle(appName_())
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
