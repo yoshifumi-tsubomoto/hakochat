@@ -1,8 +1,10 @@
-// ハコチャット ログイン用 配布用（2026/12/6 22:59:04 作成）。Copyright 坪本 吉史 / Apache License 2.0。
+// ハコチャット ログイン用 配布用（2026/12/29 17:51:53 作成）。Copyright 坪本 吉史 / Apache License 2.0。
 
 const TOKEN_TTL_SEC = 60 * 60 * 24 * 30; // 30日
 
 const DEFAULT_APP_NAME = 'ハコチャット';
+
+const APP_ICON_URL = 'https://yoshifumi-tsubomoto.github.io/hakochat/icon.png';
 
 function doGet() {
   const p = PropertiesService.getScriptProperties();
@@ -23,7 +25,9 @@ function doGet() {
   } else {
     tpl.nextUrl = mainUrl + '?t=' + encodeURIComponent(makeToken_(email, secret));
   }
-  return tpl.evaluate()
+  const out = tpl.evaluate();
+  try { out.setFaviconUrl(APP_ICON_URL); } catch (err) { /* アイコンを付けられなくても、画面は開く */ }
+  return out
     .setTitle(appName + ' ログイン')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
