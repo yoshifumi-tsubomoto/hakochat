@@ -577,7 +577,7 @@
       '<p class="note" style="margin:2px 0 0 5.5em">チャンネルにするフォルダ（02 実験班 など）が並んでいる共有ドライブ。URLかIDを入れます。メンバーの生徒が使っている共有ドライブです。</p>' +
       '<div class="row"><span class="lbl">先生だけの<br>共有ドライブ</span><input id="spAdmin" style="flex:1" value="' + esc(d.admin) + '"></div>' +
       '<p class="note" style="margin:2px 0 0 5.5em">データのスプレッドシートと、生徒に見せないチャンネルのフォルダを置く、先生だけがメンバーの共有ドライブ。</p>' +
-      '<div class="row"><span class="lbl">あなたの<br>表示名</span><input id="spName" value="' + esc(d.ownerName) + '" placeholder="例：山田先生"></div>' +
+      '<div class="row"><span class="lbl">あなたの<br>表示名</span><input id="spName" value="' + esc(d.ownerName) + '" placeholder="例：やつはし先生"></div>' +
       '<p class="note">アプリ名・団体名・色は、あとで「⚙ 管理 → 🎨 アプリの表示」で変えられます。</p>' +
       '<div class="row"><span style="flex:1"></span><button class="btn" id="spBtn" onclick="doSetup()">準備する</button></div></div>';
   }
@@ -1474,9 +1474,9 @@
     let h = '<div class="composer"><b>表からまとめて追加</b>';
     h += '<p class="note" style="margin:6px 0 0">スプレッドシートやExcelで、次の順に列を並べた表を作り、範囲をコピーして下に貼り付けてください（1行目の見出しはあってもなくてもかまいません）。</p>';
     h += '<table class="ftable" style="margin-top:6px"><tr>' + BULK_COLS.map(function (c) { return '<th>' + c + '</th>'; }).join('') + '</tr>' +
-      '<tr><td>山田 太郎</td><td>（学校のアドレス）</td><td>生徒</td><td>2</td><td></td><td></td></tr>' +
-      '<tr><td>山田 太郎 母</td><td>（Googleアカウント）</td><td>保護者</td><td></td><td>山田 太郎</td><td>（空でよい）</td></tr>' +
-      '<tr><td>高橋コーチ</td><td>（Googleアカウント）</td><td>指導者</td><td></td><td></td><td></td></tr></table>';
+      '<tr><td>やつはし 太郎</td><td>（学校のアドレス）</td><td>生徒</td><td>2</td><td></td><td></td></tr>' +
+      '<tr><td>やつはし 太郎 母</td><td>（Googleアカウント）</td><td>保護者</td><td></td><td>やつはし 太郎</td><td>（空でよい）</td></tr>' +
+      '<tr><td>クレープコーチ</td><td>（Googleアカウント）</td><td>指導者</td><td></td><td></td><td></td></tr></table>';
     h += '<p class="note" style="margin:4px 0 0">区分は「生徒・保護者・指導者・管理者」。学年は生徒だけ。子どもは保護者だけで、生徒の表示名を書きます（2人以上は「、」で区切る）。保護者は、1日1回のメールのお知らせを受け取る設定で登録します。</p>';
     h += '<textarea id="bulkText" style="height:140px;font-family:monospace" placeholder="ここに貼り付け" oninput="state.bulk.text=this.value; state.bulk.result=null">' + esc(b.text) + '</textarea>';
     const r = b.result;
@@ -1523,7 +1523,7 @@
       return '<select id="' + id + '"' + (dis ? ' disabled' : '') + ' onchange="memberFormChange()">' + opts.map(function (o) { return '<option' + (o === v ? ' selected' : '') + '>' + o + '</option>'; }).join('') + '</select>';
     };
     let h = '<div class="composer"><b>' + (m.id ? 'メンバーを編集' : 'メンバーを追加') + '</b>';
-    h += '<div class="row"><span class="lbl">表示名</span><input id="mfName" value="' + esc(m.name) + '" placeholder="例：山田 太郎／山田 太郎 母"></div>';
+    h += '<div class="row"><span class="lbl">表示名</span><input id="mfName" value="' + esc(m.name) + '" placeholder="例：やつはし 太郎／やつはし 太郎 母"></div>';
     h += '<div class="row"><span class="lbl">メール</span><input id="mfEmail" value="' + esc(m.email) + '" placeholder="Googleアカウントのメールアドレス"' + (isOwner ? ' disabled' : '') + '></div>';
     h += '<div class="row"><span class="lbl">区分</span>' + sel('mfRole', ROLES, m.role, isOwner) + '</div>';
     h += '<div class="row"><span class="lbl"></span><ul class="role-desc">' + (ROLE_DESC[m.role] || []).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ul></div>';

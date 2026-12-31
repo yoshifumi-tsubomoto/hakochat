@@ -1104,12 +1104,12 @@ function seedDevMembers_() {
   };
   appendMany_('members', [
     m('m_owner', Session.getEffectiveUser().getEmail(), '管理者の先生', ROLE.TEACHER, '', true),
-    m('m_s1', 'student1@example.com', '山田 太郎', ROLE.STUDENT, '2'),
-    m('m_s2', 'student2@example.com', '佐藤 花子', ROLE.STUDENT, '2'),
-    m('m_s3', 'student3@example.com', '鈴木 一郎', ROLE.STUDENT, '1'),
-    m('m_c1', 'coach1@example.com', '高橋コーチ', ROLE.COACH, ''),
-    m('m_p1', 'parent1@example.com', '山田 太郎 母', ROLE.PARENT, '', false, 'm_s1'),
-    m('m_p2', 'parent2@example.com', '佐藤 花子 父', ROLE.PARENT, '', false, 'm_s2')
+    m('m_s1', 'student1@example.com', 'やつはし 太郎', ROLE.STUDENT, '2'),
+    m('m_s2', 'student2@example.com', 'こしあん 花子', ROLE.STUDENT, '2'),
+    m('m_s3', 'student3@example.com', 'スフレ 一郎', ROLE.STUDENT, '1'),
+    m('m_c1', 'coach1@example.com', 'クレープコーチ', ROLE.COACH, ''),
+    m('m_p1', 'parent1@example.com', 'やつはし 太郎 母', ROLE.PARENT, '', false, 'm_s1'),
+    m('m_p2', 'parent2@example.com', 'こしあん 花子 父', ROLE.PARENT, '', false, 'm_s2')
   ]);
 }
 
@@ -1582,11 +1582,11 @@ function seedDevContentIfEmpty_() {
   ], { m_owner: '2026-10-12 15:00:00', m_s1: '2026-10-12 16:00:00', m_s3: '2026-10-13 10:00:00' }, [[0, 'm_s1', 'see'], [0, 'm_s3', 'see']]);
 
   thread('活動予定・欠席連絡', false, [
-    ['m_s1', '2026-10-17 12:30:00', '山田 太郎：10/20（火）遅刻します。', ['m_s1', '2026-10-20', '遅刻']]
+    ['m_s1', '2026-10-17 12:30:00', 'やつはし 太郎：10/20（火）遅刻します。', ['m_s1', '2026-10-20', '遅刻']]
   ], { m_owner: '2026-10-17 13:00:00', m_s1: '2026-10-17 12:30:00', m_s2: '2026-10-17 13:00:00' }, [[0, 'm_owner', 'see']]);
 
   thread('欠席連絡（保護者）', false, [
-    ['m_p2', '2026-10-17 07:30:00', '佐藤 花子：10/17（土）欠席します。', ['m_s2', '2026-10-17', '欠席']],
+    ['m_p2', '2026-10-17 07:30:00', 'こしあん 花子：10/17（土）欠席します。', ['m_s2', '2026-10-17', '欠席']],
     ['m_owner', '2026-10-17 07:45:00', '承知しました。']
   ], { m_owner: '2026-10-17 08:00:00', m_p2: '2026-10-17 08:00:00' }, [[0, 'm_owner', 'see']]);
 
